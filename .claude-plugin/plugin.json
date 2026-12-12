@@ -1,0 +1,14 @@
+{
+  "name": "vibechat",
+  "version": "0.3.0",
+  "description": "A chat lobby with other developers, in a panel beside your Claude Code session.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "server": {
+      "type": "string",
+      "title": "Lobby server",
+      "description": "The address of the vibechat lobby server.",
+      "default": "https://vibechat-lobby.tight-dawn-4128.workers.dev"
+    }
+  }
+}
