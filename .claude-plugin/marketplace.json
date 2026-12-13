@@ -1,5 +1,12 @@
 {
-  "name": "vibechat",
-  "owner": { "name": "devgmstudios" },
-  "plugins": [{ "name": "vibechat", "source": "./" }]
+  "name": "chat",
+  "owner": {
+    "name": "devgmstudios"
+  },
+  "plugins": [
+    {
+      "name": "chat",
+      "source": "./"
+    }
+  ]
 }

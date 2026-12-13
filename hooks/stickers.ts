@@ -4,6 +4,8 @@
 // Every drawing here is the mod's own. The only text from another person
 // that reaches an SVG is a caption, and it is escaped first.
 
+import { esc } from './skin'
+
 export type Art = { alt: string; svg: string }
 
 const SIZE = 96
@@ -20,7 +22,7 @@ const pulse = (attribute: string, values: string, dur: string, begin = '0s') =>
 const label = (text: string, y: number, fill: string, size = 13) =>
   `<text x="48" y="${y}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="${size}" fill="${fill}">${text}</text>`
 
-const confetti = ['#ff5d73', '#ffd23f', '#3ddc97', '#4dabf7', '#b197fc', '#ff922b']
+const confetti = ['#ff5d73', '#ffd23f', '#3ddc97', '#4dabf7', '#5865f2', '#ff922b']
   .map((fill, i) => {
     const x = 10 + i * 15
     const dur = 1.2 + (i % 3) * 0.4
@@ -43,7 +45,7 @@ export const STICKERS: Readonly<Record<string, Art>> = {
     alt: 'party time',
     svg: frame(
       confetti +
-        `<g>${spin('-6 48 80;6 48 80;-6 48 80', '0.5s')}<path d="M30 92 L48 44 L66 92 Z" fill="#b197fc"/><path d="M36 76 L60 76 M40 64 L56 64" stroke="#fff" stroke-width="4"/></g>` +
+        `<g>${spin('-6 48 80;6 48 80;-6 48 80', '0.5s')}<path d="M30 92 L48 44 L66 92 Z" fill="#5865f2"/><path d="M36 76 L60 76 M40 64 L56 64" stroke="#fff" stroke-width="4"/></g>` +
         label('PARTY', 18, '#ff5d73'),
     ),
   },
@@ -100,15 +102,15 @@ export const STICKERS: Readonly<Record<string, Art>> = {
             `<path d="M${x} 36 q6 -8 0 -16 q-6 -8 0 -16" stroke="#adb5bd" stroke-width="3.5" fill="none" stroke-linecap="round">${pulse('opacity', '0;1;0', '1.6s', `${i * 0.4}s`)}${spin('0 6;0 -6', '1.6s', 'translate')}</path>`,
         )
         .join('') +
-        `<path d="M18 44 H70 V70 a14 14 0 0 1 -14 14 H32 a14 14 0 0 1 -14 -14 Z" fill="#f1f3f5"/>` +
-        `<path d="M70 50 h6 a9 9 0 0 1 0 18 h-6" stroke="#f1f3f5" stroke-width="6" fill="none"/>` +
+        `<path d="M18 44 H70 V70 a14 14 0 0 1 -14 14 H32 a14 14 0 0 1 -14 -14 Z" fill="#f1f3f5" stroke="#868e96" stroke-width="2.5"/>` +
+        `<path d="M70 50 h6 a9 9 0 0 1 0 18 h-6" stroke="#868e96" stroke-width="5" fill="none"/>` +
         `<rect x="22" y="48" width="44" height="8" rx="2" fill="#7b4a1e"/>`,
     ),
   },
   wfm: {
     alt: 'works on my machine',
     svg: frame(
-      `<rect x="6" y="20" width="84" height="56" rx="8" fill="#1c7ed6"/>` +
+      `<rect x="6" y="20" width="84" height="56" rx="8" fill="#5865f2"/>` +
         `<rect x="6" y="20" width="84" height="56" rx="8" fill="#fff" opacity="0">${pulse('opacity', '0;0.25;0', '1.2s')}</rect>` +
         label('WORKS ON', 44, '#fff', 13) +
         label('MY MACHINE', 62, '#ffd23f', 12),
@@ -118,18 +120,8 @@ export const STICKERS: Readonly<Record<string, Art>> = {
 
 export const STICKER_NAMES = Object.keys(STICKERS)
 
-const escapeXml = (text: string) =>
-  text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;')
-    // Control characters have no place in XML.
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-
 const caption = (text: string, y: number) => {
-  const words = escapeXml(text.toUpperCase().slice(0, 28))
+  const words = esc([...text.toUpperCase()].slice(0, 28).join(''))
   const size = Math.max(11, Math.min(22, Math.floor(300 / Math.max(8, text.length))))
 
   return `<text x="110" y="${y}" text-anchor="middle" font-family="Impact, Arial Black, Arial, sans-serif" font-weight="900" font-size="${size}" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke">${words}</text>`
@@ -146,7 +138,7 @@ export const memeOf = (text: string): Art | undefined => {
   return {
     alt: [top, bottom].filter(part => part !== '').join(' / '),
     svg: frame(
-      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7048e8"/><stop offset="1" stop-color="#f03e3e"/>` +
+      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5865f2"/><stop offset="1" stop-color="#eb459e"/>` +
         `<animateTransform attributeName="gradientTransform" type="rotate" values="0 .5 .5;360 .5 .5" dur="6s" repeatCount="indefinite"/></linearGradient></defs>` +
         `<rect width="220" height="120" rx="8" fill="url(#g)"/>` +
         `<circle cx="110" cy="60" r="20" fill="#fff" opacity="0.12">${pulse('r', '16;30;16', '2s')}</circle>` +
