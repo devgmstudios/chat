@@ -1,7 +1,14 @@
 {
   "name": "chat",
-  "version": "2.1.0",
+  "version": "2.8.0",
   "description": "A chat lobby with other developers, in a panel beside your Claude Code session.",
+  "author": {
+    "name": "devgmstudios",
+    "url": "https://github.com/devgmstudios"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/devgmstudios/claude-chat-plugin",
+  "icon": "./icon.png",
   "types": "./types/index.d.ts",
   "userConfig": {
     "server": {

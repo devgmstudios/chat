@@ -7,7 +7,7 @@
 
 export type Drawn = { svg: string; width: number; height: number }
 
-const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif"
 const SIZE = 13
 const LINE = 19
 // One steady color per person; each reads on white and on near-black.
@@ -160,7 +160,15 @@ export const banner = (
 }
 
 // A card with a colored edge, a small heading and wrapped words under it.
-export const card = (width: number, heading: string, text: string, accent = '#5865f2'): Drawn => {
+// `hasHeart` ends the words with a small red heart, drawn (not typed), so
+// it shows wherever the card does.
+export const card = (
+  width: number,
+  heading: string,
+  text: string,
+  accent = '#5865f2',
+  hasHeart = false,
+): Drawn => {
   const rows = linesOf(text, width - 40, 13.5)
   const height = 34 + rows.length * LINE + 8
 
@@ -175,7 +183,11 @@ export const card = (width: number, heading: string, text: string, accent = '#58
         words(heading.toUpperCase(), 18, 22, `font-size="10" font-weight="800" letter-spacing="1.2" fill="${accent}"`) +
         rows
           .map((row, i) =>
-            words(row, 18, 42 + i * LINE, 'class="ink" fill="#313338" font-size="13.5" font-weight="600"'),
+            // The heart is set in the line itself, so it follows the words
+            // whatever their width in this person's font.
+            hasHeart && i === rows.length - 1
+              ? `<text x="18" y="${42 + i * LINE}" xml:space="preserve" class="ink" fill="#313338" font-size="13.5" font-weight="600">${esc(row)} <tspan style="fill:#f23f43" font-size="15">&#x2665;&#xfe0e;</tspan></text>`
+              : words(row, 18, 42 + i * LINE, 'class="ink" fill="#313338" font-size="13.5" font-weight="600"'),
           )
           .join(''),
     ),
@@ -304,6 +316,7 @@ const ICONS = {
   lock: '<rect x="3.6" y="7.2" width="8.8" height="6" rx="1.6"/><path d="M5.6 7.2V5.4a2.4 2.4 0 0 1 4.8 0v1.8"/>',
   hash: '<path d="M6.2 2.8l-1 10.4M10.8 2.8l-1 10.4M3 6h10.4M2.6 10H13"/>',
   x: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  shield: '<path d="M8 2.2l4.6 1.7v3.6c0 3-1.9 5.2-4.6 6.3-2.7-1.1-4.6-3.3-4.6-6.3V3.9z"/><path d="M6 8l1.5 1.5L10.2 6.600"/>',
   copy: '<rect x="5.4" y="5.4" width="7.6" height="7.6" rx="1.6"/><path d="M10.6 5.4V4.2A1.2 1.2 0 0 0 9.4 3H4.2A1.2 1.2 0 0 0 3 4.2v5.2a1.2 1.2 0 0 0 1.2 1.2h1.2"/>',
   up: '<path d="M4 9.8l4-4 4 4"/>',
   down: '<path d="M4 6.2l4 4 4-4"/>',
@@ -703,9 +716,12 @@ export const flatFace = (name: string, picture?: string): Drawn => ({
 })
 
 // The name and time over a run of messages, on their own, to be pressed too.
-export const flatHead = (name: string, time: string): Drawn => {
+// `tag` marks who runs the lobby or moderates it: a small label after the time.
+export const flatHead = (name: string, time: string, tag?: string): Drawn => {
   const after = widthOf(name, 13.5) * 1.08
-  const width = Math.ceil(after + 8 + widthOf(time, 10.5) * 1.08 + 6)
+  const timeEnd = after + 8 + widthOf(time, 10.5) * 1.08
+  const tagWide = tag === undefined ? 0 : Math.ceil(widthOf(tag, 8.5) * 1.12 + 10)
+  const width = Math.ceil(timeEnd + (tag === undefined ? 0 : 7 + tagWide) + 6)
 
   return {
     width,
@@ -714,7 +730,50 @@ export const flatHead = (name: string, time: string): Drawn => {
       width,
       20,
       words(name, 0, 15, `font-size="13.5" font-weight="700" fill="${hueOf(name)}"`) +
-        words(time, after + 8, 15, 'class="soft" fill="#6d6f78" font-size="10.5"'),
+        words(time, after + 8, 15, 'class="soft" fill="#6d6f78" font-size="10.5"') +
+        (tag === undefined
+          ? ''
+          : `<rect x="${timeEnd + 7}" y="4" width="${tagWide}" height="13" rx="4" fill="#5865f2"/>` +
+            words(tag, timeEnd + 7 + tagWide / 2, 13.6, 'font-size="8.5" font-weight="800" fill="#fff"', 'middle')),
+    ),
+  }
+}
+
+// A small icon to press beside a name: the trash can that takes a message back.
+export const flatTool = (icon: IconName, tone: 'quiet' | 'danger' = 'quiet'): Drawn => ({
+  width: 24,
+  height: 20,
+  svg: frame(
+    24,
+    20,
+    `<g transform="translate(5 2.5) scale(0.9)" fill="none" stroke="${tone === 'danger' ? '#f23f43' : '#80848e'}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[icon]}</g>`,
+  ),
+})
+
+// A GIF, held as a picture: fitted inside the room given, its corners
+// rounded. Until its picture has arrived, a card that says what is coming.
+export const gifArt = (
+  picture: string | undefined,
+  wide: number,
+  tall: number,
+  maxWide: number,
+  maxTall: number,
+): Drawn => {
+  const scale = Math.min(maxTall / Math.max(1, tall), maxWide / Math.max(1, wide), 1.6)
+  const width = Math.max(24, Math.round(wide * scale))
+  const height = Math.max(24, Math.round(tall * scale))
+
+  return {
+    width,
+    height,
+    svg: frame(
+      width,
+      height,
+      isPicture(picture)
+        ? `<clipPath id="g"><rect width="${width}" height="${height}" rx="8"/></clipPath>` +
+            `<image href="${picture}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" clip-path="url(#g)"/>`
+        : `<rect class="card edge" fill="#f2f3f5" stroke="#e1e2e4" x="0.75" y="0.75" width="${width - 1.5}" height="${height - 1.5}" rx="8"/>` +
+            words('GIF', width / 2, height / 2 + 5, 'class="soft" fill="#6d6f78" font-size="13" font-weight="800"', 'middle'),
     ),
   }
 }
@@ -797,13 +856,14 @@ export const linkCard = (width: number, url: string): Drawn => {
 }
 
 // Who is in a voice call, in one row: each person's badge and name, a green
-// ring around whoever is speaking, a struck microphone by whoever is muted.
+// ring that glows around whoever is speaking, a struck microphone by whoever
+// is muted.
 export const voiceRow = (
   width: number,
   people: readonly { name: string; isMuted: boolean; isSpeaking: boolean; picture?: string }[],
 ): Drawn => {
   const height = 34
-  let x = 2
+  let x = 5
   let body = ''
   let shown = 0
   for (const person of people) {
@@ -812,7 +872,8 @@ export const voiceRow = (
     const hue = hueOf(person.name)
     body +=
       (person.isSpeaking
-        ? `<circle cx="${x + 13}" cy="17" r="14.500" fill="none" stroke="#23a55a" stroke-width="2.500"/>`
+        ? `<circle cx="${x + 13}" cy="17" r="13" fill="#23a55a" opacity="0.4"><animate attributeName="r" values="12;17;12" dur="1.1s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.5;0.08;0.5" dur="1.1s" repeatCount="indefinite"/></circle>` +
+          `<circle cx="${x + 13}" cy="17" r="13.500" fill="none" stroke="#23a55a" stroke-width="2.500"/>`
         : '') +
       `<circle cx="${x + 13}" cy="17" r="11" fill="${hue}"/>` +
       words(initialOf(person.name), x + 13, 21, 'font-size="11" font-weight="800" fill="#fff"', 'middle') +

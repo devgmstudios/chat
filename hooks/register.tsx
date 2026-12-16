@@ -10,6 +10,7 @@ import type {
   LobbyStats,
   Person,
   RoomInfo,
+  Staff,
   Typist,
   VoiceRoom,
 } from '../types'
@@ -23,12 +24,13 @@ import {
   flatFace,
   flatHead,
   flatLines,
+  flatTool,
+  gifArt,
   initialOf,
   linkCard,
   nameplate,
   portrait,
   setShade,
-  tile,
   typingDots,
   voiceRow,
 } from './skin'
@@ -53,7 +55,7 @@ const CHIP_TALL = 34
 // A cell of the surface's code font, in pixels, near enough to size SVG by.
 const CELL_WIDE = 7.6
 const CELL_TALL = 20
-const INSTALL = '/plugin install chat --marketplace devgmstudios/chat'
+const INSTALL = '/plugin install chat --marketplace devgmstudios/claude-chat-plugin'
 const INVITE = `Come chat while you code: a chat panel that lives inside Claude Code. In a Claude Code terminal run: ${INSTALL} and then type /chat`
 // Written as escapes, so they draw whatever encoding the file is read in.
 const DOT = '●'
@@ -186,7 +188,7 @@ const asShade = (value: unknown): Shade => SHADES.find(one => one === value) ?? 
 
 // What this person switched on or off: a sound with an alert, bad words
 // hidden in what they read, alerts held while Claude works.
-const prefs = atom({ plugin: 'chat', key: 'prefs' } as const, { sound: true, filter: true, quiet: true } as ChatPrefs, {
+const prefs = atom({ plugin: 'chat', key: 'prefs' } as const, { sound: true, filter: true, quiet: true, links: false, dms: true } as ChatPrefs, {
   shape: 'prefs-1',
 })
 
@@ -270,6 +272,42 @@ const voiceAsk = atom({ plugin: 'chat', key: 'voiceAsk' } as const, '', {
 const faces = atom({ plugin: 'chat', key: 'faces' } as const, 0, {
   shape: 'faces-1',
 })
+// Counts changes to the GIFs the module holds, as `faces` does for pictures.
+const gifs = atom({ plugin: 'chat', key: 'gifs' } as const, 0, {
+  shape: 'gifs-1',
+})
+// True while the GIF picker is open.
+const gifing = atom({ plugin: 'chat', key: 'gifing' } as const, false, {
+  shape: 'gifing-1',
+})
+// Who runs the lobby and who moderates it, as the lobby says.
+const staff = atom({ plugin: 'chat', key: 'staff' } as const, { owner: '', mods: [] } as Staff, {
+  shape: 'staff-1',
+})
+// Who is shut out of the lobby, as its owner and moderators are told.
+const banned = atom({ plugin: 'chat', key: 'banned' } as const, [], {
+  shape: 'banned-1',
+})
+// Whom the "ban them?" question is about, by public id; empty for nobody.
+const banAsk = atom({ plugin: 'chat', key: 'banAsk' } as const, '', {
+  shape: 'banAsk-1',
+})
+// The plugin's newest version, as the lobby says; empty until it does.
+const latest = atom({ plugin: 'chat', key: 'latest' } as const, '', {
+  shape: 'latest-1',
+})
+// The version this person asked not to be told about again.
+const updateSkip = atom({ plugin: 'chat', key: 'updateSkip' } as const, '', {
+  shape: 'updateSkip-1',
+})
+// True while the steps to update are on show.
+const updateHelp = atom({ plugin: 'chat', key: 'updateHelp' } as const, false, {
+  shape: 'updateHelp-1',
+})
+// True while an update this person asked for is being fetched.
+const updating = atom({ plugin: 'chat', key: 'updating' } as const, false, {
+  shape: 'updating-1',
+})
 // Conversations whose whole history the panel now holds.
 const exhausted = atom({ plugin: 'chat', key: 'exhausted' } as const, [], {
   shape: 'exhausted-1',
@@ -305,7 +343,8 @@ const mentions = (text: string, name: string) =>
   /@(?:here|everyone)\b/i.test(text) ||
   (name !== '' && text.toLowerCase().includes(`@${name.toLowerCase()}`))
 
-const brief = (text: string) => {
+const brief = (raw: string) => {
+  const text = plainOf(raw)
   const line = text.replace(/\s+/g, ' ')
 
   return line.length > 80 ? `${line.slice(0, 77)}...` : line
@@ -424,8 +463,7 @@ const VOICE_FLAGS = [
   '--autoplay-policy=no-user-gesture-required',
 ]
 
-const TIPS =
-  'Press a message to react, reply, pin it or see who wrote it. Stickers and emoji are under the smiley. Type /chat help for the commands.'
+const TIPS = 'Share what you are vibe coding today!'
 
 // A poll as it is typed: a question, then two to six choices.
 const pollOf = (text: string) => {
@@ -452,8 +490,140 @@ const inviteIn = (text: string) => {
 }
 
 // A sticker, a poll and an invite are each drawn alone, not in a run.
+// A GIF is a message whose whole text is `:gif-<its GIPHY id>:`.
+const gifOf = (text: string) => /^:gif-([A-Za-z0-9]{4,40}):$/.exec(text.trim())?.[1]
+
+// How a message reads where only words fit: a GIF by what it is.
+const plainOf = (text: string) => (gifOf(text) !== undefined ? 'GIF' : text)
+
+// How long any message is kept, in days, and what a room may choose instead.
+const KEEP_DAYS = 90
+const KEEP_CHOICES = [1, 7, 30, 90]
+
+// How tall a GIF is drawn in a conversation, at most.
+const GIF_TALL = 96
+
+// What the GIF picker says while it has no GIFs to show.
+const GIF_SAYS: Record<string, string> = {
+  busy: 'Looking...',
+  none: 'No GIFs found for that. Try other words.',
+  off: 'GIFs are not switched on for this lobby yet.',
+  wait: 'One moment, then search again.',
+  failed: 'GIFs could not be loaded. Try again.',
+}
+
+// What people type for a face, and the emoji it stands for. A message is
+// changed as it is sent: the message field is the app's own, so nothing can
+// change in it while it is typed.
+const SMILEYS: Record<string, string> = {
+  ':)': '\u{1F642}',
+  ':-)': '\u{1F642}',
+  ':D': '\u{1F604}',
+  ':-D': '\u{1F604}',
+  ':(': '\u{1F641}',
+  ':-(': '\u{1F641}',
+  ';)': '\u{1F609}',
+  ';-)': '\u{1F609}',
+  ':P': '\u{1F61B}',
+  ':p': '\u{1F61B}',
+  ':-P': '\u{1F61B}',
+  ':-p': '\u{1F61B}',
+  ':O': '\u{1F62E}',
+  ':o': '\u{1F62E}',
+  ':|': '\u{1F610}',
+  ':\'(': '\u{1F622}',
+  'xD': '\u{1F606}',
+  'XD': '\u{1F606}',
+  '<3': '\u{2764}\u{FE0F}',
+  '</3': '\u{1F494}',
+  ':*': '\u{1F618}',
+  'B)': '\u{1F60E}',
+  ':3': '\u{1F63A}',
+  '>:(': '\u{1F620}',
+  ':/': '\u{1F615}',
+  ':\\': '\u{1F615}',
+}
+
+// The same by name, between colons, as other chat apps have it.
+const CODES: Record<string, string> = {
+  'smile': '\u{1F642}',
+  'grin': '\u{1F604}',
+  'joy': '\u{1F602}',
+  'laughing': '\u{1F606}',
+  'rofl': '\u{1F923}',
+  'wink': '\u{1F609}',
+  'heart': '\u{2764}\u{FE0F}',
+  'heart_eyes': '\u{1F60D}',
+  'fire': '\u{1F525}',
+  'tada': '\u{1F389}',
+  'thumbsup': '\u{1F44D}',
+  '+1': '\u{1F44D}',
+  'thumbsdown': '\u{1F44E}',
+  '-1': '\u{1F44E}',
+  'eyes': '\u{1F440}',
+  'pray': '\u{1F64F}',
+  'clap': '\u{1F44F}',
+  'thinking': '\u{1F914}',
+  'cry': '\u{1F622}',
+  'sob': '\u{1F62D}',
+  'sunglasses': '\u{1F60E}',
+  'cool': '\u{1F60E}',
+  'skull': '\u{1F480}',
+  '100': '\u{1F4AF}',
+  'check': '\u{2705}',
+  'x': '\u{274C}',
+  'warning': '\u{26A0}\u{FE0F}',
+  'bug': '\u{1F41B}',
+  'sparkles': '\u{2728}',
+  'ok_hand': '\u{1F44C}',
+  'muscle': '\u{1F4AA}',
+  'coffee': '\u{2615}',
+  'star': '\u{2B50}',
+  'zap': '\u{26A1}',
+  'poop': '\u{1F4A9}',
+  'shrug': '\u{1F937}',
+  'facepalm': '\u{1F926}',
+  'sweat_smile': '\u{1F605}',
+  'angry': '\u{1F620}',
+  'scream': '\u{1F631}',
+  'sleeping': '\u{1F634}',
+  'wave': '\u{1F44B}',
+  'rocket': '\u{1F680}',
+  'party': '\u{1F973}',
+  'sad': '\u{1F641}',
+  'lol': '\u{1F602}',
+  'ok': '\u{1F44C}',
+  'ship': '\u{1F6A2}',
+  'beer': '\u{1F37A}',
+  'pizza': '\u{1F355}',
+}
+
+// A typed face counts only on its own: after a space or at the start, and
+// before a space, the end or closing punctuation. So `http://` stays a link.
+const SMILEY = /(^|\s)(:-?\)|:-?\(|:-?D|;-?\)|:-?[Pp]|:[Oo]|:\||:'\(|[xX]D|<\/?3|:\*|B\)|:3|>:\(|:[/\\])(?=$|\s|[.,!?])/g
+
+// The message with its typed faces and :names: as emoji. Code between
+// backticks is left as typed, and so is a message that is a sticker or a GIF.
+const emojify = (text: string) => {
+  if (artOf(text) !== undefined || gifOf(text) !== undefined) return text
+
+  return text
+    .split(/(```[\s\S]*?```|`[^`]*`)/)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part
+            .replace(/:([a-z0-9_+-]{1,20}):/g, (whole, code: string) => CODES[code] ?? whole)
+            .replace(SMILEY, (whole, before: string, face: string) => `${before}${SMILEYS[face] ?? face}`),
+    )
+    .join('')
+}
+
 const standsAlone = (text: string) =>
-  artOf(text) !== undefined || pollOf(text) !== undefined || inviteIn(text) !== undefined
+  artOf(text) !== undefined ||
+  gifOf(text) !== undefined ||
+  pollOf(text) !== undefined ||
+  inviteIn(text) !== undefined
 
 // The time it is for someone whose clock is `tz` minutes ahead of UTC.
 const timeFor = (tz: number) => {
@@ -464,6 +634,23 @@ const timeFor = (tz: number) => {
 }
 
 const urlsOf = (text: string) => text.match(/https?:\/\/[^\s<>"'`]+/g) ?? []
+
+// What reads as a link: an address with http://, https:// or www., or a bare
+// name that ends as sites do (example.com, some.site.io/page).
+const LINKY =
+  /\b(?:https?:\/\/|www\.)[^\s<>"'`]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|ai|co|gg|xyz|me|tv|info|biz|us|uk|ca|de|fr|ru|cn|ly|to|sh|link|site|online|store|tech|cloud|page|top|click|live|shop)\b(?:\/[^\s<>"'`]*)?/gi
+
+// The same words with every link's address hidden behind dots. What kind of
+// thing it is stays: its http:// or www., and its ending (.com), so it still
+// reads as a link someone posted.
+const maskLinks = (text: string) =>
+  text.replace(LINKY, link => {
+    const front = /^(?:https?:\/\/)?(?:www\.)?/i.exec(link)?.[0] ?? ''
+    const host = link.slice(front.length).split(/[/?#:]/)[0] ?? ''
+    const ending = /\.[a-z0-9-]+$/i.exec(host)?.[0] ?? ''
+
+    return `${front}${'\u2022'.repeat(Math.max(4, Math.min(10, host.length - ending.length)))}${ending}`
+  })
 
 const inviteOf = (info: RoomInfo) =>
   `Join my vibechat room "${info.title}": in Claude Code type /chat join ${pretty(info.code)}  (no vibechat yet? ${INSTALL})`
@@ -523,8 +710,21 @@ type Seat = {
   voiceTitle: string // the name of the room whose call was asked for
   sound: boolean // a sound comes with an alert
   filter: boolean // bad words are hidden in what this person reads
+  links: boolean // links in messages are shown, not hidden behind dots
+  dms: boolean // private messages are taken
   backTo: string // the conversation last on show, to go back to
+  // GIFs by GIPHY id, as pictures: null for one that could not be had.
+  gifs: Record<string, GifData | null>
+  gifHits: string[] // what the GIF picker shows
+  gifQuery: string // what was last searched for
+  gifState: string // '' with GIFs on show, else a key of GIF_SAYS
+  isWindows: boolean // sounds go through Windows' own player
+  rang: Record<string, number> // when each sound last played
+  isOut: boolean // the lobby turned this person away: said once
+  version: string // this copy's own version, from its plugin.json
 }
+
+type GifData = { w: number; h: number; data: string }
 
 // The handle of a program the mod started.
 type VoiceChild = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
@@ -540,6 +740,11 @@ type News = {
   voice?: VoiceRoom[]
   call?: { room: string; isMuted: boolean }
   avatars?: Record<string, { v: number; data: string }>
+  // A search answers a list, a fetch by id a record.
+  gifs?: (GifData & { id: string })[] | Record<string, GifData>
+  staff?: Staff
+  bans?: { id: string; name: string }[]
+  latest?: string
   av?: number
   more?: boolean
   room?: RoomInfo
@@ -591,7 +796,32 @@ async function post(
 // left sound on. A surface that plays none says nothing of it.
 function ring($: EngineInterface, seat: Seat, clip: string) {
   if (!seat.sound) return
+  // One at a time: a burst of messages is one sound.
+  const now = Date.now()
+  if (now - (seat.rang[clip] ?? 0) < 700) return
+  seat.rang[clip] = now
   try {
+    if (seat.isWindows) {
+      // The app on Windows plays no clip of a mod's, so Windows' own player
+      // does, with no window.
+      const file = `${$.plugin.root}/${clip}`.replace(/\//g, '\\').replace(/'/g, "''")
+      void $.process
+        .run(
+          [
+            'powershell.exe',
+            '-NoProfile',
+            '-NonInteractive',
+            '-WindowStyle',
+            'Hidden',
+            '-Command',
+            `(New-Object System.Media.SoundPlayer '${file}').PlaySync()`,
+          ],
+          { timeoutMs: 10_000 },
+        )
+        .catch(() => {})
+
+      return
+    }
     void $.audio.play({ asset: clip }).catch(() => {})
   } catch {
     // No sound here.
@@ -614,7 +844,10 @@ async function alert(
 
     return
   }
-  const tidy = (text: string) => brief(seat.filter ? clean(text) : text)
+  const tidy = (text: string) =>
+    gifOf(text) !== undefined
+      ? 'sent a GIF'
+      : brief(seat.links ? (seat.filter ? clean(text) : text) : maskLinks(seat.filter ? clean(text) : text))
   const direct = said.filter(line => line.to !== undefined).at(-1)
   if (direct !== undefined) {
     const words = `${direct.name}: ${tidy(direct.text)}`
@@ -649,6 +882,14 @@ async function alert(
 async function setPref($: EngineInterface, seat: Seat, key: keyof ChatPrefs, isOn: boolean) {
   if (key === 'sound') seat.sound = isOn
   else if (key === 'filter') seat.filter = isOn
+  else if (key === 'links') seat.links = isOn
+  else if (key === 'dms') {
+    seat.dms = isOn
+    // The lobby is what holds others to it.
+    await post($, seat, '/dms', { on: isOn }, 10_000).catch(() => {
+      $.ui.toast('vibechat: the lobby could not be told; try again')
+    })
+  }
   else seat.isQuiet = isOn
   await $.store.set(key, isOn)
   await update($, prefs, held => ({ ...held, [key]: isOn }))
@@ -816,6 +1057,17 @@ async function listen($: EngineInterface, seat: Seat) {
     await update($, people, held =>
       JSON.stringify(held) === JSON.stringify(here) ? held : here,
     )
+    const crew = news.staff ?? { owner: '', mods: [] }
+    await update($, staff, held =>
+      JSON.stringify(held) === JSON.stringify(crew) ? held : crew,
+    )
+    const out = news.bans ?? []
+    await update($, banned, held =>
+      JSON.stringify(held) === JSON.stringify(out) ? held : out,
+    )
+    seat.isOut = false
+    const newest = news.latest ?? ''
+    if (newest !== '') await update($, latest, held => (held === newest ? held : newest))
     const writing = news.typing ?? []
     await update($, typing, held =>
       JSON.stringify(held) === JSON.stringify(writing) ? held : writing,
@@ -837,21 +1089,34 @@ async function listen($: EngineInterface, seat: Seat) {
       )
     }
     await show($, seat, 'online')
-  } catch {
+    await fetchGifs($, seat).catch(() => {})
+  } catch (error) {
     await show($, seat, 'offline').catch(() => {})
-    wait = 5_000
+    const why = String(error)
+    // Turned away: shut out by a moderator (said once, asked again rarely),
+    // or asked to slow down or wait, which is done.
+    if (why.includes('answered 403')) {
+      wait = 60_000
+      if (!seat.isOut) {
+        seat.isOut = true
+        $.ui.toast('vibechat: a moderator removed you from this lobby')
+      }
+    } else {
+      wait = why.includes('answered 429') || why.includes('answered 503') ? 15_000 : 5_000
+    }
   }
   $.clock.after(wait, () => void listen($, seat))
 }
 
 async function say($: EngineInterface, seat: Seat, raw: string) {
-  const text = raw.trim()
+  const text = emojify(raw.trim())
   if (text === '' || seat.name === '' || !isChat(seat.room)) return
   // A new count draws a new, empty field; a send returns to the newest.
   await update($, sent, n => n + 1)
   await update($, back, () => 0)
   await update($, mark, () => 0)
   await update($, picking, () => false)
+  await update($, gifing, () => false)
   await update($, draft, () => '')
   seat.typedAt = 0
   seat.typed = ''
@@ -875,9 +1140,13 @@ async function say($: EngineInterface, seat: Seat, raw: string) {
         15_000,
       )
     }
-  } catch {
+  } catch (error) {
     $.ui.toast(
-      rewriting > 0 ? 'vibechat: that edit was not saved' : 'vibechat: that message was not sent',
+      rewriting > 0
+        ? 'vibechat: that edit was not saved'
+        : String(error).includes('answered 403') && isChat(seat.room) && seat.room !== '' && !isRoom(seat.room)
+          ? 'vibechat: not sent. Private messages are turned off for one of you.'
+          : 'vibechat: that message was not sent',
     )
   }
 }
@@ -977,6 +1246,7 @@ async function openRoom($: EngineInterface, seat: Seat, id: string) {
   await update($, back, () => 0)
   await update($, mark, () => waiting)
   await update($, picking, () => false)
+  await update($, gifing, () => false)
   await update($, draft, () => kept)
   // The field is drawn anew only when what it holds has to change.
   if (unsent !== kept) await update($, sent, n => n + 1)
@@ -1008,6 +1278,13 @@ async function openWho($: EngineInterface, seat: Seat, id: string) {
 // other person writes again or the person opens it from the people list.
 async function closeRoom($: EngineInterface, seat: Seat, id: string) {
   await update($, closed, held => (held.includes(id) ? held : [...held, id]))
+  await update($, unread, held => {
+    const key = keyOf(id)
+    if (held[key] === undefined) return held
+    const { [key]: seen, ...rest } = held
+
+    return rest
+  })
   if (seat.room === id) await openRoom($, seat, '')
 }
 
@@ -1102,6 +1379,15 @@ async function setTopic($: EngineInterface, seat: Seat, code: string, topic: str
   }
 }
 
+// Sets how long a room keeps its messages.
+async function setKeep($: EngineInterface, seat: Seat, code: string, days: number) {
+  try {
+    await post($, seat, '/room/keep', { code, days }, 10_000)
+  } catch {
+    $.ui.toast('vibechat: that was not changed')
+  }
+}
+
 // Sends someone an invite to a private room, privately, with a Join button.
 async function inviteTo($: EngineInterface, seat: Seat, person: Person, info: RoomInfo) {
   try {
@@ -1125,7 +1411,7 @@ async function loadEarlier($: EngineInterface, seat: Seat) {
     if (page.more !== true || older.length === 0) {
       await update($, exhausted, held => (held.includes(key) ? held : [...held, key]))
     }
-    $.ui.toast(older.length === 0 ? 'That is the whole conversation.' : `Loaded ${plural(older.length, 'earlier message')}. Press Older to read them.`)
+    $.ui.toast(older.length === 0 ? 'That is the whole conversation.' : `Loaded ${plural(older.length, 'earlier message')}. Press the up arrow to read them.`)
   } catch {
     $.ui.toast('vibechat: earlier messages could not be loaded')
   }
@@ -1134,6 +1420,160 @@ async function loadEarlier($: EngineInterface, seat: Seat) {
 async function dismissTips($: EngineInterface) {
   await $.store.set('tips', true)
   await update($, tipsSeen, () => true)
+}
+
+// Fetches the GIFs in the messages the panel holds and has no picture for
+// yet, a few at a time, newest first.
+async function fetchGifs($: EngineInterface, seat: Seat) {
+  for (let round = 0; round < 3; round += 1) {
+    const wanted = new Set<string>()
+    for (const line of await read($, lines)) {
+      const id = line.kind === 'say' ? gifOf(line.text) : undefined
+      if (id !== undefined && seat.gifs[id] === undefined) wanted.add(id)
+    }
+    if (wanted.size === 0) return
+    const ids = [...wanted].slice(-6)
+    const got = (await post($, seat, '/gif', { ids }, 20_000)).gifs
+    const found: Record<string, GifData> = got === undefined || Array.isArray(got) ? {} : got
+    for (const id of ids) seat.gifs[id] = found[id] ?? null
+    await update($, gifs, n => n + 1)
+  }
+}
+
+// Fills the GIF picker: what GIPHY finds for the words, or what is popular
+// there now when there are none. The lobby asks GIPHY; this never does.
+async function findGifs($: EngineInterface, seat: Seat, raw: string) {
+  const q = raw.trim()
+  seat.gifQuery = q
+  seat.gifState = 'busy'
+  await update($, gifs, n => n + 1)
+  try {
+    const got = (await post($, seat, '/gifs', { q }, 30_000)).gifs
+    const found = Array.isArray(got) ? got : []
+    for (const one of found) seat.gifs[one.id] = { w: one.w, h: one.h, data: one.data }
+    seat.gifHits = found.map(one => one.id)
+    seat.gifState = found.length === 0 ? 'none' : ''
+  } catch (error) {
+    const why = String(error)
+    seat.gifHits = []
+    seat.gifState = why.includes('503') ? 'off' : why.includes('429') ? 'wait' : 'failed'
+  }
+  await update($, gifs, n => n + 1)
+}
+
+// Opens or closes the GIF picker; opened empty, it shows what is popular.
+async function toggleGifs($: EngineInterface, seat: Seat) {
+  const isOpen = !(await read($, gifing))
+  await update($, gifing, () => isOpen)
+  if (!isOpen) return
+  await update($, picking, () => false)
+  if (seat.gifHits.length === 0) await findGifs($, seat, seat.gifQuery)
+}
+
+// Whether version `a` is newer than version `b`, part by part.
+const isNewer = (a: string, b: string) => {
+  const [x, y] = [a, b].map(one => one.split('.').map(part => Number.parseInt(part, 10) || 0))
+  for (let i = 0; i < 3; i += 1) {
+    if ((x?.[i] ?? 0) !== (y?.[i] ?? 0)) return (x?.[i] ?? 0) > (y?.[i] ?? 0)
+  }
+
+  return false
+}
+
+// What Claude Code's plugin commands answer with --json, as far as is read.
+type PluginRow = { id?: string; scope?: string; installPath?: string }
+type UpdateAnswer = { outcome?: string; updateOutcome?: string; newVersion?: string }
+
+// Updates this plugin with Claude Code's own commands, only ever because the
+// person asked (the button or /chat update): its marketplace is refreshed
+// first, without which the update sees nothing new, then the plugin. Every
+// argument is fixed or comes from Claude Code's own list, never from the
+// lobby. Answers what to tell the person.
+async function updateSelf($: EngineInterface): Promise<string> {
+  if (await read($, updating)) return 'An update is already running.'
+  await update($, updating, () => true)
+  const claude = (await $.env.get('CLAUDE_CODE_EXECPATH').catch(() => undefined)) || 'claude'
+  const ask = async (args: string[]) => {
+    const { stdout } = await $.process.run([claude, 'plugin', ...args], { timeoutMs: 180_000 })
+
+    return stdout.trim()
+  }
+  const lastLine = (text: string) => JSON.parse(text.split('\n').at(-1) ?? '{}') as UpdateAnswer
+  try {
+    const rows = (JSON.parse(await ask(['list', '--json'])) as PluginRow[]).filter(
+      one => /^[\w.-]+@[\w.-]+$/.test(one.id ?? '') && one.id?.startsWith(`${$.plugin.name}@`),
+    )
+    const plain = (path: string) => path.replace(/\\/g, '/').toLowerCase()
+    const mine = rows.find(one => plain(one.installPath ?? '') === plain($.plugin.root)) ?? rows[0]
+    if (mine?.id === undefined) {
+      return 'This copy was not installed from a marketplace, so there is nothing to update.'
+    }
+    const scope = ['user', 'project', 'local'].includes(mine.scope ?? '') ? ['--scope', String(mine.scope)] : []
+    const refreshed = lastLine(await ask(['marketplace', 'update', mine.id.slice($.plugin.name.length + 1), '--json']))
+    if (refreshed.outcome !== 'ok') throw new Error('the marketplace was not refreshed')
+    const done = lastLine(await ask(['update', mine.id, ...scope, '--json']))
+    if (done.outcome !== 'ok') throw new Error('the plugin was not updated')
+    if (done.updateOutcome !== 'updated') return 'You already have the latest version.'
+    // Loaded into this session once it is idle; a session that cannot takes
+    // it up the next time it starts.
+    $.clock.after(1_500, () => {
+      void $.command.run({ command: 'reload-plugins' }).catch(() => {
+        $.ui.toast('vibechat: type /reload-plugins to start using the new version')
+      })
+    })
+
+    return `Updated to version ${String(done.newVersion)}. It loads in a moment; if not, type /reload-plugins.`
+  } catch {
+    return `That did not work from here. In a terminal run: ${updateLine($)}`
+  } finally {
+    await update($, updating, () => false)
+  }
+}
+
+// The same by hand, in any shell: the marketplace first, then the plugin.
+const updateLine = ($: EngineInterface) =>
+  `claude plugin marketplace update chat; claude plugin update ${$.plugin.name}@chat`
+
+// Puts the "update available" notice away until a version after this one.
+async function skipUpdate($: EngineInterface, version: string) {
+  await $.store.set('updateSkip', version)
+  await update($, updateSkip, () => version)
+  await update($, updateHelp, () => false)
+}
+
+// The owner or a moderator shuts someone out of the lobby, or lets them
+// back in.
+async function setBan($: EngineInterface, seat: Seat, id: string, isOff: boolean) {
+  await update($, banAsk, () => '')
+  try {
+    const out = (await post($, seat, '/ban', { id, off: isOff }, 10_000)).bans
+    if (out !== undefined) await update($, banned, () => out)
+    $.ui.toast(
+      isOff
+        ? 'They can come back to the lobby.'
+        : 'They are out of the lobby, and what they said there is deleted.',
+    )
+    if (!isOff && seat.room.startsWith(WHO)) {
+      await openRoom($, seat, isChat(seat.backTo) ? seat.backTo : '')
+    }
+  } catch {
+    $.ui.toast('vibechat: that did not work. Only the owner and moderators can ban, and only the owner a moderator.')
+  }
+}
+
+// The owner makes someone a moderator, or takes that back.
+async function setMod($: EngineInterface, seat: Seat, id: string, isOff: boolean) {
+  try {
+    const crew = (await post($, seat, '/mod', { id, off: isOff }, 10_000)).staff
+    if (crew !== undefined) await update($, staff, () => crew)
+    $.ui.toast(
+      isOff
+        ? 'They are no longer a moderator.'
+        : 'They are a moderator now: they can delete any message in the lobby.',
+    )
+  } catch {
+    $.ui.toast('vibechat: only whoever runs the lobby appoints moderators')
+  }
 }
 
 // Fetches the pictures the panel does not hold yet: of the people here whose
@@ -1460,6 +1900,9 @@ const HELP = [
   '/chat quiet on|off: hold alerts while Claude is working (on by default)',
   '/chat sound on|off: a sound when a message comes in (on by default)',
   '/chat filter on|off: hide bad words in what you read (on by default)',
+  '/chat links on|off: show the links in messages (hidden by default)',
+  '/chat dms on|off: take private messages, or turn them off',
+  '/chat update: get the newest version of this plugin',
   '/chat settings: open the settings',
   '/chat voice: join the voice call of the conversation on show; /chat voice leave, mute, unmute',
   '/chat poll <question> | <choice> | <choice>: ask a poll',
@@ -1531,6 +1974,29 @@ async function runCommand($: EngineInterface, seat: Seat, line: string): Promise
     await setProfile($, seat, false)
 
     return { text: 'Your profile is on the Profile tab.' }
+  }
+  if (/^update$/i.test(args)) return { text: await updateSelf($) }
+  const taking = /^dms(?:\s+(on|off))?$/i.exec(args)
+  if (taking !== null) {
+    const isOn = taking[1] === undefined ? !seat.dms : taking[1].toLowerCase() === 'on'
+    await setPref($, seat, 'dms', isOn)
+
+    return {
+      text: isOn
+        ? 'Private messages are on.'
+        : 'Private messages are off: nobody can message you privately, and you cannot message them.',
+    }
+  }
+  const linking = /^links(?:\s+(on|off))?$/i.exec(args)
+  if (linking !== null) {
+    const isOn = linking[1] === undefined ? !seat.links : linking[1].toLowerCase() === 'on'
+    await setPref($, seat, 'links', isOn)
+
+    return {
+      text: isOn
+        ? 'Links in messages are shown. Only open ones from people you trust.'
+        : 'Links in messages are hidden behind dots.',
+    }
   }
   const switched = /^(sound|filter)(?:\s+(on|off))?$/i.exec(args)
   if (switched !== null) {
@@ -1753,7 +2219,17 @@ export const register: Register = (on, options) => {
     voiceTitle: 'lobby',
     sound: true,
     filter: true,
+    links: false,
+    dms: true,
     backTo: '',
+    gifs: {},
+    gifHits: [],
+    gifQuery: '',
+    gifState: '',
+    isWindows: false,
+    rang: {},
+    isOut: false,
+    version: '',
   }
 
   // While Claude is working nothing interrupts; what came in is told once
@@ -1792,6 +2268,7 @@ export const register: Register = (on, options) => {
     await update($, back, () => 0)
     await update($, mark, () => 0)
     await update($, picking, () => false)
+    await update($, gifing, () => false)
     await update($, draft, () => '')
     await update($, picked, () => 0)
     await update($, editing, () => 0)
@@ -1814,9 +2291,26 @@ export const register: Register = (on, options) => {
     const knowsTips = (await $.store.get('tips')) === true
     await update($, tipsSeen, () => knowsTips)
     seat.isQuiet = (await $.store.get('quiet')) !== false
+    seat.isWindows = (await $.env.get('OS').catch(() => undefined)) === 'Windows_NT'
+    // This copy's own version, to tell when a newer one is out.
+    seat.version = await $.fs
+      .read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+      .then(text => String((JSON.parse(String(text)) as { version?: unknown }).version ?? ''))
+      .catch(() => '')
+    await update($, updateSkip, () => String(''))
+    const skipped = await $.store.get('updateSkip')
+    if (typeof skipped === 'string') await update($, updateSkip, () => skipped)
     seat.sound = (await $.store.get('sound')) !== false
     seat.filter = (await $.store.get('filter')) !== false
-    await update($, prefs, () => ({ sound: seat.sound, filter: seat.filter, quiet: seat.isQuiet }))
+    seat.links = (await $.store.get('links')) === true
+    seat.dms = (await $.store.get('dms')) !== false
+    await update($, prefs, () => ({
+      sound: seat.sound,
+      filter: seat.filter,
+      quiet: seat.isQuiet,
+      links: seat.links,
+      dms: seat.dms,
+    }))
     const look = asShade(await $.store.get('shade'))
     await update($, shade, () => look)
     const kept = asCleared(await $.store.get('cleared'))
@@ -1872,10 +2366,33 @@ export const register: Register = (on, options) => {
     const rewriting = await read($, editing)
     const wants = await read($, prefs)
     // Bad words hidden, where this person left the filter on.
-    const tidy = (text: string) => (wants.filter ? clean(text) : text)
+    const tidy = (text: string) =>
+      gifOf(text) !== undefined
+        ? text
+        : wants.links === true
+          ? wants.filter
+            ? clean(text)
+            : text
+          : maskLinks(wants.filter ? clean(text) : text)
     // Subscribes this drawing to people's pictures.
     await read($, faces)
     const faceOf = (id: string | undefined) => (id === undefined ? undefined : seat.avatars[id]?.data)
+    // Subscribes this drawing to the GIFs the module holds.
+    await read($, gifs)
+    const isGifing = await read($, gifing)
+    const crew = await read($, staff)
+    const outList = await read($, banned)
+    const banning = await read($, banAsk)
+    // A newer version is out, and this person has not put the notice away.
+    const newest = await read($, latest)
+    const hasUpdate =
+      seat.version !== '' && newest !== '' && isNewer(newest, seat.version) && (await read($, updateSkip)) !== newest
+    const showsSteps = await read($, updateHelp)
+    const isUpdating = await read($, updating)
+    const isOwner = crew.owner !== '' && crew.owner === seat.pid
+    const isStaff = isOwner || crew.mods.includes(seat.pid)
+    const roleOf = (id: string) =>
+      id !== '' && id === crew.owner ? 'OWNER' : crew.mods.includes(id) ? 'MOD' : undefined
     const calls = await read($, voices)
     const myCall = await read($, call)
     const dialing = await read($, calling)
@@ -1919,7 +2436,7 @@ export const register: Register = (on, options) => {
           </Text>
           {last !== undefined && (
             <Text dimColor wrap="truncate-end">
-              {last.name}: {tidy(last.text)}
+              {last.name}: {plainOf(tidy(last.text))}
             </Text>
           )}
         </Box>
@@ -2044,7 +2561,7 @@ export const register: Register = (on, options) => {
 
     // The tabs in order. A private chat with something unread flashes until
     // it is opened; Settings is a small icon at the end.
-    const tabList: { id: string; label: string; face?: string; look: ChipLook }[] = [
+    const tabList: { id: string; label: string; face?: string; look: ChipLook; isThread?: boolean }[] = [
       { id: '', label: 'lobby', look: { icon: 'hash' } },
       ...myRooms.map(one => ({ id: roomId(one.code), label: one.title, look: { icon: 'lock' } as ChipLook })),
       ...[...threads]
@@ -2052,6 +2569,7 @@ export const register: Register = (on, options) => {
         .map(([id, name]) => ({
           id,
           label: name,
+          isThread: true,
           look: { person: name, flash: id !== current && (missed[id] ?? 0) > 0 } as ChipLook,
         })),
       { id: PEOPLE, label: `People ${here.length}`, look: { icon: 'people' } },
@@ -2071,7 +2589,9 @@ export const register: Register = (on, options) => {
     let tabRows = 1
     let across = 0
     for (const one of tabList) {
-      const wide = chip(one.face ?? one.label, one.look).width
+      const wide =
+        chip(one.face ?? one.label, one.look).width +
+        (one.isThread === true ? chip('', { icon: 'x', tone: 'quiet' }).width : 0)
       if (across > 0 && across + 8 + wide > width) {
         tabRows += 1
         across = wide
@@ -2082,9 +2602,24 @@ export const register: Register = (on, options) => {
 
     const tabs = (
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} marginTop="sm">
-        {tabList.map(one =>
-          tap(`room:${keyOf(one.id)}`, one.label, () => openRoom($, seat, one.id), one.look, one.face ?? one.label),
-        )}
+        {tabList.map(one => {
+          const tab = tap(`room:${keyOf(one.id)}`, one.label, () => openRoom($, seat, one.id), one.look, one.face ?? one.label)
+          // A private chat closes from its own tab: the x right after it.
+          if (one.isThread !== true || Svg === undefined) return tab
+
+          return (
+            <Box flexDirection="row" alignItems="center">
+              {tab}
+              {tap(
+                `shut:${keyOf(one.id)}`,
+                `Close the chat with ${one.label}`,
+                () => closeRoom($, seat, one.id),
+                { icon: 'x', tone: 'quiet' },
+                '',
+              )}
+            </Box>
+          )
+        })}
       </Box>
     )
 
@@ -2115,12 +2650,21 @@ export const register: Register = (on, options) => {
 
     // The call this person is in, shown wherever in the panel they are: who
     // is in it, who is speaking, and the buttons that mute and leave it.
-    const callPeople = (calls.find(one => one.room === myCall.room)?.people ?? []).map(one => {
-      // The call knows people by name; their picture is found by it.
-      const face = faceOf(here.find(person => person.name === one.name)?.id)
+    const voicePeople = (key: string) =>
+      (
+        calls.find(one => one.room === key)?.people ??
+        (calls.find(one => one.room === key)?.names ?? []).map(name => ({ name, isMuted: false, isSpeaking: false }))
+      ).map(one => {
+        // The call knows people by name; their picture is found by it.
+        const face = faceOf(here.find(person => person.name === one.name)?.id)
 
-      return face === undefined ? one : { ...one, picture: face }
-    })
+        return face === undefined ? one : { ...one, picture: face }
+      })
+    const callPeople = voicePeople(myCall.room)
+    // Who is in the voice call of the conversation on show, whether or not
+    // this person is in it.
+    const talkers =
+      current === '' || isRoom(current) ? voicePeople(isRoom(current) ? current.slice(1) : 'lobby') : []
     const callTitle =
       myCall.room === 'lobby' ? 'lobby' : (myRooms.find(one => one.code === myCall.room)?.title ?? 'a room')
     const callBar =
@@ -2157,6 +2701,58 @@ export const register: Register = (on, options) => {
           )}
         </Box>
       )
+
+    // A newer version is out: said in one line, with how to get it, and how
+    // to have later ones arrive by themselves.
+    const updateNote = !hasUpdate ? null : (
+      <Box flexDirection="column" marginTop="sm" paddingX={1} borderStyle="round" borderColor="#5865f2">
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
+          <Text weight="semibold" size="footnote" color="#5865f2">
+            Update available: version {newest} (you have {seat.version})
+          </Text>
+          <Box flexDirection="row" columnGap={1}>
+            {tap(
+              'update-now',
+              isUpdating ? 'Updating' : 'Update now',
+              async () => {
+                $.ui.toast(await updateSelf($))
+              },
+              { tone: isUpdating ? 'plain' : 'active' },
+              isUpdating ? 'Updating...' : 'Update now',
+            )}
+            {tap(
+              'update-how',
+              showsSteps ? 'Hide how to get updates by themselves' : 'Get updates by themselves',
+              () => update($, updateHelp, now => !now),
+              { tone: showsSteps ? 'active' : 'plain' },
+              'Auto-update',
+            )}
+            {tap('update-later', 'Hide this until the next version', () => skipUpdate($, newest), { icon: 'x', tone: 'quiet' }, 'Later')}
+          </Box>
+        </Box>
+        {showsSteps && (
+          <Box flexDirection="column">
+            <Text size="footnote">
+              Claude Code can fetch new versions by itself, once you allow it: in a terminal session type /plugin,
+              open Marketplaces, pick this marketplace and turn on auto-update.
+            </Text>
+            <Box flexDirection="row">
+              {tap(
+                'update-copy',
+                'Copy the command that updates from a shell',
+                async press => {
+                  const line = updateLine($)
+                  const copied = await $.ui.copy({ text: line, surface: press.surface }).catch(() => undefined)
+                  $.ui.toast(copied?.isCopied === true ? 'Copied. Paste it in a terminal.' : `In a terminal run: ${line}`)
+                },
+                { icon: 'copy' },
+                'Copy shell command',
+              )}
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
 
     const nextAlerts = ALERTS[(ALERTS.indexOf(alerting) + 1) % ALERTS.length] ?? 'all'
     // What alerts this person, and who they are: pressing the name opens
@@ -2230,9 +2826,9 @@ export const register: Register = (on, options) => {
                       onPress={() => openWho($, seat, person.id)}
                     >
                       <Svg
-                        source={nameplate(person.name, [isMe ? 'you' : '', how?.label ?? ''].filter(Boolean).join(` ${SEP} `), faceOf(person.id)).svg}
+                        source={nameplate(person.name, [isMe ? 'you' : '', roleOf(person.id) === 'OWNER' ? 'owner' : roleOf(person.id) === 'MOD' ? 'moderator' : '', how?.label ?? ''].filter(Boolean).join(` ${SEP} `), faceOf(person.id)).svg}
                         alt={person.name}
-                        width={nameplate(person.name, [isMe ? 'you' : '', how?.label ?? ''].filter(Boolean).join(` ${SEP} `)).width}
+                        width={nameplate(person.name, [isMe ? 'you' : '', roleOf(person.id) === 'OWNER' ? 'owner' : roleOf(person.id) === 'MOD' ? 'moderator' : '', how?.label ?? ''].filter(Boolean).join(` ${SEP} `)).width}
                         height={32}
                       />
                     </Button>
@@ -2240,11 +2836,12 @@ export const register: Register = (on, options) => {
                   {!isMe && (
                     <Box flexDirection="row" columnGap={1}>
                       {tap(`see:${person.id}`, `Profile of ${person.name}`, () => openWho($, seat, person.id), {}, 'Profile')}
-                      {tap(`dm:${person.id}`, 'Message', () => openRoom($, seat, person.id), {
+                      {/* Nothing offers a private message where either side turned them off. */}
+                      {wants.dms !== false && person.noDm !== true && tap(`dm:${person.id}`, 'Message', () => openRoom($, seat, person.id), {
                         icon: 'chat',
                         tone: 'accent',
                       })}
-                      {tap(`wave:${person.id}`, 'Wave', () => wave($, seat, person), { icon: 'hand' })}
+                      {wants.dms !== false && person.noDm !== true && tap(`wave:${person.id}`, 'Wave', () => wave($, seat, person), { icon: 'hand' })}
                     </Box>
                   )}
                 </Box>
@@ -2424,6 +3021,11 @@ export const register: Register = (on, options) => {
               {whoPerson === undefined ? 'not here right now' : (how?.label ?? 'here now')}
               {whoPerson?.tz !== undefined && ` ${SEP} ${timeFor(whoPerson.tz)} their time`}
             </Text>
+            {roleOf(whoId) !== undefined && (
+              <Text weight="semibold" size="footnote" color="#5865f2">
+                {roleOf(whoId) === 'OWNER' ? 'Runs this lobby' : 'Moderator: can delete messages in the lobby'}
+              </Text>
+            )}
           </Box>
           {whoPerson?.bio !== undefined && (
             <Box flexDirection="column" marginTop={1}>
@@ -2440,10 +3042,14 @@ export const register: Register = (on, options) => {
               </Text>
               {whoPerson.github !== undefined && (
                 <Text>
-                  GitHub: <Link href={`https://github.com/${whoPerson.github}`}>github.com/{whoPerson.github}</Link>
+                  GitHub:{' '}
+                  <Link href={`https://github.com/${encodeURIComponent(whoPerson.github)}`}>
+                    github.com/{whoPerson.github}
+                  </Link>
                 </Text>
               )}
-              {whoPerson.site !== undefined && (
+              {/* Only a web address is ever made a link, whatever the lobby sent. */}
+              {whoPerson.site !== undefined && /^https?:\/\//i.test(whoPerson.site) && (
                 <Text>
                   Website: <Link href={whoPerson.site}>{hostOf(whoPerson.site)}</Link>
                 </Text>
@@ -2469,8 +3075,12 @@ export const register: Register = (on, options) => {
           )}
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} marginTop={1}>
             {whoPerson !== undefined &&
+              wants.dms !== false &&
+              whoPerson.noDm !== true &&
               tap('who-dm', `Message ${whoName}`, () => openRoom($, seat, whoId), { icon: 'chat', tone: 'accent' }, 'Message')}
             {whoPerson !== undefined &&
+              wants.dms !== false &&
+              whoPerson.noDm !== true &&
               tap('who-wave', `Wave at ${whoName}`, () => wave($, seat, whoPerson), { icon: 'hand' }, 'Wave')}
             {/* Muting hides what they say from this person alone. */}
             {tap(
@@ -2480,7 +3090,44 @@ export const register: Register = (on, options) => {
               { icon: 'bellOff', tone: isHushed ? 'active' : 'quiet' },
               isHushed ? 'Unmute' : 'Mute',
             )}
+            {/* Whoever runs the lobby appoints its moderators. */}
+            {isOwner &&
+              tap(
+                'who-mod',
+                crew.mods.includes(whoId) ? `Remove ${whoName} as a moderator` : `Make ${whoName} a moderator`,
+                () => setMod($, seat, whoId, crew.mods.includes(whoId)),
+                { icon: 'shield', tone: crew.mods.includes(whoId) ? 'active' : 'plain' },
+                crew.mods.includes(whoId) ? 'Remove moderator' : 'Make moderator',
+              )}
+            {/* The owner and moderators shut someone out; only the owner a
+                moderator. It asks first. */}
+            {isStaff &&
+              roleOf(whoId) !== 'OWNER' &&
+              (isOwner || roleOf(whoId) !== 'MOD') &&
+              tap(
+                'who-ban',
+                `Ban ${whoName} from the lobby`,
+                () => update($, banAsk, now => (now === whoId ? '' : whoId)),
+                { icon: 'door', tone: 'danger' },
+                'Ban',
+              )}
           </Box>
+          {banning === whoId && (
+            <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="#f23f43">
+              <Text weight="bold">Ban {whoName}?</Text>
+              <Text size="footnote">
+                They are removed from the lobby and cannot come back, and what they said there is
+                deleted. You can undo the ban in Settings.
+              </Text>
+              <Box flexDirection="row" columnGap={1}>
+                {tap('who-ban-yes', 'Yes, ban them', () => setBan($, seat, whoId, false), {
+                  icon: 'door',
+                  tone: 'danger',
+                })}
+                {tap('who-ban-no', 'Cancel', () => update($, banAsk, () => ''), { icon: 'x', tone: 'quiet' })}
+              </Box>
+            </Box>
+          )}
           {/* Bring them into one of this person's private rooms: the invite
               goes to them privately, with a Join button. */}
           {whoPerson !== undefined && myRooms.length > 0 && (
@@ -2524,7 +3171,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column" marginTop={1}>
             <Text weight="bold">Settings</Text>
             <Text dimColor size="footnote">
-              These change the chat for you alone.
+              These change the chat for you alone.{seat.version === '' ? '' : ` Version ${seat.version}${hasUpdate ? `: ${newest} is out` : ''}.`}
             </Text>
           </Box>
           <Box flexDirection="column" marginTop={1}>
@@ -2534,6 +3181,25 @@ export const register: Register = (on, options) => {
             <Box flexDirection="row">{tick('filter', 'Filter language')}</Box>
             <Text dimColor size="footnote">
               Hides bad words in the messages you read.
+            </Text>
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Text weight="semibold" size="footnote">
+              Private messages
+            </Text>
+            <Box flexDirection="row">{tick('dms', 'Private messages')}</Box>
+            <Text dimColor size="footnote">
+              Off: nobody can message you privately, and you cannot message them. The lobby and rooms are as before.
+            </Text>
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Text weight="semibold" size="footnote">
+              Links
+            </Text>
+            <Box flexDirection="row">{tick('links', 'Show links')}</Box>
+            <Text dimColor size="footnote">
+              Off: a link someone posts shows as dots, like https://{'\u2022\u2022\u2022\u2022\u2022'}.com. On: links
+              are shown and can be opened. Only open ones from people you trust.
             </Text>
           </Box>
           <Box flexDirection="column" marginTop={1}>
@@ -2572,6 +3238,32 @@ export const register: Register = (on, options) => {
               Auto follows the app. Pick light or dark if the chat does not match it.
             </Text>
           </Box>
+          {/* Who is shut out, for those who can let them back in. */}
+          {isStaff && (
+            <Box flexDirection="column" marginTop={1}>
+              <Text weight="semibold" size="footnote">
+                Banned from the lobby
+              </Text>
+              {outList.length === 0 ? (
+                <Text dimColor size="footnote">
+                  Nobody. To ban someone, open their profile and press Ban.
+                </Text>
+              ) : (
+                outList.map(one => (
+                  <Box flexDirection="row" alignItems="center" columnGap={1}>
+                    <Text>{one.name}</Text>
+                    {tap(
+                      `unban:${one.id}`,
+                      `Let ${one.name} back into the lobby`,
+                      () => setBan($, seat, one.id, true),
+                      { icon: 'check', tone: 'accent' },
+                      'Unban',
+                    )}
+                  </Box>
+                ))
+              )}
+            </Box>
+          )}
           <Box flexDirection="row" marginTop={1}>
             {backChip}
           </Box>
@@ -2698,10 +3390,13 @@ export const register: Register = (on, options) => {
     const byId = new Map(all.map(line => [line.id, line]))
     const needle = finding.trim().toLowerCase()
 
+    // Nothing is shown past its time: 90 days, or the shorter time a room chose.
+    const keptFor = (info?.keep ?? KEEP_DAYS) * 86_400_000
     const view = all
       .filter(
         line =>
           line.id > floor &&
+          (line.ts === 0 || Date.now() - line.ts < keptFor) &&
           (line.kind === 'say' ||
             line.kind === 'join' ||
             line.kind === 'leave' ||
@@ -2756,27 +3451,53 @@ export const register: Register = (on, options) => {
     // own look this is added up in pixels, part by part, so the message
     // field and the buttons under it are never pushed out of sight.
     const inVoiceHere = myCall.room === (isRoom(current) ? current.slice(1) : 'lobby')
+    // The GIF picker's tiles, and how many rows they wrap onto.
+    const gifTiles =
+      isGifing && Svg !== undefined
+        ? seat.gifHits.flatMap(id => {
+            const held = seat.gifs[id]
+
+            return held === undefined || held === null
+              ? []
+              : [{ id, drawn: gifArt(held.data, held.w, held.h, 150, 80) }]
+          })
+        : []
+    let gifRows = gifTiles.length > 0 ? 1 : 0
+    let gifAcross = 0
+    for (const one of gifTiles) {
+      if (gifAcross > 0 && gifAcross + 8 + one.drawn.width > width) {
+        gifRows += 1
+        gifAcross = one.drawn.width
+      } else {
+        gifAcross += (gifAcross > 0 ? 8 : 0) + one.drawn.width
+      }
+    }
+    // The emoji picker: how many rows its emoji wrap onto.
+    const emojiRows = Math.max(1, Math.ceil((EMOJI.length * (chip(EMOJI[0] ?? '').width + 8)) / width))
+    const gifTall = isGifing ? 8 + 40 + CELL_TALL + 8 + gifRows * 88 + 8 + CELL_TALL : 0
     const around =
       40 + // the strip across the top
       12 +
       tabRows * CHIP_TALL +
       (myCall.room === '' ? 0 : 5 * CELL_TALL) +
-      CHIP_TALL + // who is here, or the room's own row
-      ((current === '' || info !== undefined) && !inVoiceHere ? CHIP_TALL : 0) +
+      (current === '' ? 0 : CHIP_TALL) + // a room's or a private chat's own row
+      ((current === '' || info !== undefined) && !inVoiceHere
+        ? CHIP_TALL + (talkers.length > 0 ? 34 : 0)
+        : 0) +
       (asking === '' ? 0 : 7 * CELL_TALL) +
       (info?.topic === undefined ? 0 : CELL_TALL) +
       (info?.pin === undefined ? 0 : CELL_TALL) +
-      (info !== undefined && listing ? 2 * CELL_TALL : 0) +
+      (info !== undefined && listing ? 2 * CELL_TALL + CHIP_TALL : 0) +
       (needle === '' ? 0 : CHIP_TALL) +
-      (hasTips ? CELL_TALL + card(width, 'How this works', TIPS).height + CHIP_TALL : 0) +
+      (hasTips ? CELL_TALL + card(width, 'Welcome', TIPS, undefined, true).height + CHIP_TALL : 0) +
+      (hasUpdate ? 3 * CELL_TALL + (showsSteps ? 8 * CELL_TALL : 0) : 0) +
       (hasQuestion ? CELL_TALL + (asked?.height ?? 3 * CELL_TALL) + CHIP_TALL : 0) +
-      CELL_TALL +
-      CHIP_TALL + // older and newer
       CELL_TALL + // the gap over the messages
-      24 + // who is typing
+      CHIP_TALL + // who is typing, and the arrows to older and newer
       (answering > 0 ? CHIP_TALL : 0) +
       (rewriting > 0 ? CHIP_TALL : 0) +
-      (isPicking ? 13 * CELL_TALL : 0) +
+      (isPicking ? emojiRows * CHIP_TALL + 8 : 0) +
+      gifTall +
       40 + // the message field
       8 +
       CHIP_TALL // the buttons under it
@@ -2793,9 +3514,9 @@ export const register: Register = (on, options) => {
           (hasQuestion ? 5 : 0) +
           1 +
           4 +
-          (isPicking ? 13 : 0) +
+          (isPicking ? 3 : 0) +
           4
-    const budget = Math.max(8, (e.props.scroll?.bodyRows ?? 24) - overhead)
+    const budget = Math.max(6, (e.props.scroll?.bodyRows ?? 24) - overhead)
     // A row of emoji under a message takes room too.
     const costOf = (line: ChatLine) => plainCost(line) + (reactions.has(line.id) ? 2 : 0)
     const plainCost = (line: ChatLine) =>
@@ -2803,15 +3524,20 @@ export const register: Register = (on, options) => {
         ? 1
         : line.text.startsWith('/me ')
           ? 1
-          : artOf(line.text) !== undefined
+          : gifOf(line.text) !== undefined
             ? Svg === undefined
               ? 1
-              : 5
+              : 6
+            : artOf(line.text) !== undefined
+            ? Svg === undefined
+              ? 1
+              : 6
             : pollOf(line.text) !== undefined || inviteIn(line.text) !== undefined
               ? 8
               : Svg === undefined
                 ? wrapped(line.text, columns)
-                : flatLines(width, line.text, line.ref !== undefined) + urlsOf(line.text).length * 4
+                : flatLines(width, line.text, line.ref !== undefined) +
+                  (wants.links === true ? urlsOf(line.text).length * 4 : 0)
     const skipped = Math.min(scrolled, Math.max(0, view.length - 1))
     const upTo = view.slice(0, view.length - skipped)
     let from = upTo.length
@@ -2826,7 +3552,17 @@ export const register: Register = (on, options) => {
         (newer?.kind !== 'say' || newer.name !== line.name || newer.isMine !== line.isMine)
           ? 2
           : 0
-      if (used + costOf(line) + heading > budget && from < upTo.length) break
+      // Where the panel draws its own look, the list is as tall as the room
+      // left for it and cut there by the surface, so it is filled past full:
+      // the oldest message on show may be cut at its top, as in any chat
+      // scrolled up, and no room is left empty. Elsewhere only what fits
+      // whole is taken.
+      if (
+        from < upTo.length &&
+        (Svg === undefined ? used + costOf(line) + heading > budget : used >= budget)
+      ) {
+        break
+      }
       used += costOf(line) + heading
       from -= 1
     }
@@ -2838,7 +3574,6 @@ export const register: Register = (on, options) => {
       !hasOlder && view.length > 0 && needle === '' && !ended.includes(keyOf(current))
     // This conversation's voice room, and who is in it.
     const voiceRoom = isRoom(current) ? current.slice(1) : 'lobby'
-    const talking = calls.find(one => one.room === voiceRoom)?.names ?? []
 
     const now = Date.now()
     const fit: Group[] = []
@@ -2913,6 +3648,22 @@ export const register: Register = (on, options) => {
     const run = (group: Extract<Group, { kind: 'said' }>) => {
       const art = artOf(group.texts[0] ?? '')
       const isCall = !group.isMine && group.texts.some(text => mentions(text, mine))
+      // A person takes back their own; whoever runs or moderates the lobby,
+      // anything said where everyone there can read it.
+      const canDelete = group.isMine || (isStaff && (current === '' || isRoom(current)))
+      const trash = flatTool('trash')
+      // The trash can beside the name: it opens the row that holds Delete.
+      const bin =
+        !canDelete || Svg === undefined ? null : (
+          <Button
+            key={`bin:${group.id}`}
+            plain
+            label={group.isMine ? 'Delete your message' : `Delete the message of ${group.name}`}
+            onPress={() => update($, picked, now => (now === group.id ? 0 : group.id))}
+          >
+            <Svg source={trash.svg} alt="Delete" width={trash.width} height={trash.height} />
+          </Button>
+        )
       const heading = (
         <Text>
           {badge(group.name, group.isMine)}{' '}
@@ -2925,43 +3676,70 @@ export const register: Register = (on, options) => {
           </Text>
         </Text>
       )
-      if (art !== undefined) {
+      const gifId = gifOf(group.texts[0] ?? '')
+      if (art !== undefined || gifId !== undefined) {
         if (Svg === undefined) {
           return (
             <Box flexDirection="column" marginTop={1}>
               {heading}
               <Box paddingLeft={4}>
                 <Text italic color="suggestion">
-                  [{art.alt}]
+                  [{art?.alt ?? 'GIF'}]
                 </Text>
               </Box>
             </Box>
           )
         }
         // The same round badge and name as over a bubble, then the sticker
-        // at its own size.
-        const plate = nameplate(group.name, clock(group.ts), faceOf(group.from))
-        const size = /width="(\d+)" height="(\d+)"/.exec(art.svg)
+        // or the GIF at its own size.
+        const plate = nameplate(
+          group.name,
+          [clock(group.ts), roleOf(group.from) ?? ''].filter(Boolean).join(` ${SEP} `),
+          faceOf(group.from),
+        )
+        const size = art === undefined ? null : /width="(\d+)" height="(\d+)"/.exec(art.svg)
+        const held = gifId === undefined ? undefined : seat.gifs[gifId]
+        const moving =
+          gifId === undefined
+            ? undefined
+            : gifArt(held?.data, held?.w ?? 100, held?.h ?? 100, Math.max(120, width - 80), GIF_TALL)
 
         return (
           <Box flexDirection="column" marginTop={1} alignItems="flex-start">
-            <Button
-              key={`who:${group.id}`}
-              plain
-              label={`Open the profile of ${group.name}`}
-              onPress={() => openWho($, seat, group.from)}
-            >
-              <Svg source={plate.svg} alt={group.name} width={plate.width} height={plate.height} />
-            </Button>
-            <Box paddingLeft={5}>
-              <Svg
-                source={art.svg}
-                alt={art.alt}
-                width={Number(size?.[1] ?? 96)}
-                height={Number(size?.[2] ?? 96)}
-                isInteractive
-              />
+            <Box flexDirection="row" alignItems="center">
+              <Button
+                key={`who:${group.id}`}
+                plain
+                label={`Open the profile of ${group.name}`}
+                onPress={() => openWho($, seat, group.from)}
+              >
+                <Svg source={plate.svg} alt={group.name} width={plate.width} height={plate.height} />
+              </Button>
+              {bin}
             </Box>
+            <Box paddingLeft={5}>
+              {moving !== undefined ? (
+                <Svg
+                  source={moving.svg}
+                  alt={`A GIF from ${group.name}`}
+                  width={moving.width}
+                  height={moving.height}
+                />
+              ) : (
+                <Svg
+                  source={art?.svg ?? ''}
+                  alt={art?.alt ?? ''}
+                  width={Number(size?.[1] ?? 96)}
+                  height={Number(size?.[2] ?? 96)}
+                  isInteractive
+                />
+              )}
+            </Box>
+            {chosen === group.id && canDelete && (
+              <Box flexDirection="row" paddingLeft={5}>
+                {tap('delete', 'Delete', () => remove($, seat, group.id), { icon: 'trash', tone: 'danger' })}
+              </Box>
+            )}
           </Box>
         )
       }
@@ -3005,7 +3783,7 @@ export const register: Register = (on, options) => {
                         ? { name: 'a deleted message', text: '' }
                         : answered === undefined
                           ? { name: 'an earlier message', text: '' }
-                          : { name: answered.name, text: tidy(edits.get(ref) ?? answered.text) }
+                          : { name: answered.name, text: plainOf(tidy(edits.get(ref) ?? answered.text)) }
 
                   return {
                     text,
@@ -3018,8 +3796,9 @@ export const register: Register = (on, options) => {
           'body',
         )
         const face = flatFace(group.name, faceOf(group.from))
-        const head = flatHead(group.name, clock(group.ts))
-        const links = [...new Set(group.texts.flatMap(urlsOf))].slice(0, 3)
+        const head = flatHead(group.name, clock(group.ts), roleOf(group.from))
+        // A hidden link gets no card and nothing to press.
+        const links = wants.links === true ? [...new Set(group.texts.flatMap(urlsOf))].slice(0, 3) : []
         const isChosen = chosen === group.id
         const newest = group.texts.at(-1) ?? ''
 
@@ -3038,14 +3817,17 @@ export const register: Register = (on, options) => {
                 <Svg source={face.svg} alt={group.name} width={face.width} height={face.height} />
               </Button>
               <Box flexDirection="column" alignItems="flex-start">
-                <Button
-                  key={`name:${group.id}`}
-                  plain
-                  label={`${group.name}, ${clock(group.ts)}. Press to open their profile.`}
-                  onPress={() => openWho($, seat, group.from)}
-                >
-                  <Svg source={head.svg} alt={`${group.name}, ${clock(group.ts)}`} width={head.width} height={head.height} />
-                </Button>
+                <Box flexDirection="row" alignItems="center">
+                  <Button
+                    key={`name:${group.id}`}
+                    plain
+                    label={`${group.name}, ${clock(group.ts)}. Press to open their profile.`}
+                    onPress={() => openWho($, seat, group.from)}
+                  >
+                    <Svg source={head.svg} alt={`${group.name}, ${clock(group.ts)}`} width={head.width} height={head.height} />
+                  </Button>
+                  {bin}
+                </Box>
                 <Button
                   key={`msg:${group.id}`}
                   plain
@@ -3143,7 +3925,7 @@ export const register: Register = (on, options) => {
                 {group.isMine &&
                   artOf(newest) === undefined &&
                   tap('edit', 'Edit', () => startEdit($, seat, target, edits.get(target) ?? byId.get(target)?.text ?? newest), { icon: 'pencil', tone: 'accent' })}
-                {group.isMine &&
+                {canDelete &&
                   tap('delete', 'Delete', () => remove($, seat, target), { icon: 'trash', tone: 'danger' })}
               </Box>
             )}
@@ -3165,7 +3947,7 @@ export const register: Register = (on, options) => {
             {group.texts.map(text => (
               <Text color={isCall ? 'warning' : undefined} weight={isCall ? 'semibold' : undefined}>
                 {piecesOf(text).map(piece =>
-                  piece.kind === 'link' ? (
+                  piece.kind === 'link' && wants.links === true ? (
                     <Link href={piece.text}>{piece.text}</Link>
                   ) : piece.kind === 'code' ? (
                     <Text mono color="suggestion">
@@ -3201,39 +3983,29 @@ export const register: Register = (on, options) => {
     }
 
     return (
-      // As tall as the panel where the surface says how tall that is: the
-      // messages then take what the rest leaves, and the message field
-      // stands on the panel's bottom edge.
-      <Box flexDirection="column" {...(Svg === undefined ? {} : { height: '100%' })}>
+      // As tall as the panel, in the rows the surface says it has (less one,
+      // so nothing is ever pushed out of sight): the messages take what the
+      // rest leaves, and the message field and the buttons under it stand at
+      // the panel's bottom edge.
+      <Box
+        flexDirection="column"
+        {...(Svg === undefined ? {} : { height: Math.max(12, (e.props.scroll?.bodyRows ?? 24) - 1) })}
+      >
         {title}
         {tabs}
         {callBar}
+        {updateNote}
 
         {current === '' ? (
-          Svg === undefined || others.length === 0 ? (
+          // Who is here is on the People tab; where nothing is drawn, a
+          // line names them.
+          Svg !== undefined ? null : (
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
               <Text dimColor wrap="truncate-end">
                 {others.length > 0
                   ? `with ${others.map(person => person.name).join(', ')}`
                   : 'Just you here right now.'}
               </Text>
-              {inviteChip}
-            </Box>
-          ) : (
-            // Who is here, as faces: press one to message them privately.
-            <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap={1}>
-              {others
-                .slice(0, 6)
-                .map(person =>
-                  tap(
-                    `dm:${person.id}`,
-                    `Message ${person.name} privately`,
-                    () => openRoom($, seat, person.id),
-                    { person: person.name },
-                    person.name,
-                  ),
-                )}
-              {others.length > 6 && <Text dimColor>+{others.length - 6} more</Text>}
               {inviteChip}
             </Box>
           )
@@ -3295,7 +4067,9 @@ export const register: Register = (on, options) => {
             panel, and who is in it now. Shown while this person is not
             already in it (the call bar above takes over then). */}
         {(current === '' || info !== undefined) && myCall.room !== voiceRoom && (
-          <Box flexDirection="row" alignItems="center" columnGap={1} flexWrap="wrap">
+          <Box flexDirection="column">
+            <Box flexDirection="row" alignItems="center" justifyContent="space-between" flexWrap="wrap">
+              <Box flexDirection="row" alignItems="center" columnGap={1}>
             {dialing === voiceRoom
               ? tap('voice-cancel', 'Cancel joining voice', () => stopVoice($, seat), { icon: 'x', tone: 'quiet' }, 'Connecting voice... cancel')
               : tap(
@@ -3304,9 +4078,24 @@ export const register: Register = (on, options) => {
                   () => startVoice($, seat, voiceRoom, where.replace(/^#/, '')),
                   { icon: 'mic', tone: 'accent' },
                 )}
-            <Text dimColor size="footnote" wrap="truncate-end">
-              {talking.length > 0 ? `in voice now: ${talking.join(', ')}` : 'nobody in voice yet'}
-            </Text>
+                {(talkers.length === 0 || Svg === undefined) && (
+                  <Text dimColor size="footnote" wrap="truncate-end">
+                    {talkers.length > 0
+                      ? `in voice now: ${talkers.map(one => one.name).join(', ')}`
+                      : 'nobody in voice yet'}
+                  </Text>
+                )}
+              </Box>
+              {current === '' && Svg !== undefined && inviteChip}
+            </Box>
+            {talkers.length > 0 && Svg !== undefined && (
+              <Svg
+                source={voiceRow(width, talkers).svg}
+                alt={`In voice now: ${talkers.map(one => one.name).join(', ')}`}
+                width={width}
+                height={34}
+              />
+            )}
           </Box>
         )}
 
@@ -3348,6 +4137,23 @@ export const register: Register = (on, options) => {
             In this room: {(info.people ?? []).map(one => `${one.name}${one.isHere ? '' : ' (away)'}`).join(', ')}
           </Text>
         )}
+        {/* How long this room keeps its messages: anyone in it can choose. */}
+        {info !== undefined && listing && (
+          <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap={1}>
+            <Text dimColor size="footnote">
+              Messages disappear after
+            </Text>
+            {KEEP_CHOICES.map(days =>
+              tap(
+                `keep:${days}`,
+                `Keep this room's messages for ${days === 1 ? 'a day' : `${days} days`}`,
+                () => setKeep($, seat, info.code, days),
+                { tone: (info.keep ?? KEEP_DAYS) === days ? 'active' : 'plain' },
+                days === 1 ? '1 day' : `${days} days`,
+              ),
+            )}
+          </Box>
+        )}
 
         {needle !== '' && (
           <Box flexDirection="row" alignItems="center" columnGap={1}>
@@ -3362,13 +4168,15 @@ export const register: Register = (on, options) => {
         {hasTips && (
           <Box flexDirection="column" marginTop={1}>
             {Svg === undefined ? (
-              <Text dimColor>{TIPS}</Text>
+              <Text dimColor>
+                Welcome! {TIPS} {'\u{2764}\u{FE0F}'}
+              </Text>
             ) : (
               <Svg
-                source={card(width, 'How this works', TIPS).svg}
-                alt={TIPS}
+                source={card(width, 'Welcome', TIPS, undefined, true).svg}
+                alt={`Welcome! ${TIPS}`}
                 width={width}
-                height={card(width, 'How this works', TIPS).height}
+                height={card(width, 'Welcome', TIPS, undefined, true).height}
               />
             )}
             <Box flexDirection="row" justifyContent="flex-end">
@@ -3395,27 +4203,15 @@ export const register: Register = (on, options) => {
           </Box>
         )}
 
-        {(hasOlder || skipped > 0 || canLoadEarlier) && (
-          <Box flexDirection="row" columnGap={1} marginTop={1}>
-            {hasOlder && tap('older', 'Older', () => update($, back, n => n + page), { icon: 'up' })}
-            {/* Past what the panel holds: fetch the page before it. */}
-            {canLoadEarlier &&
-              tap('earlier', 'Load earlier messages', () => loadEarlier($, seat), { icon: 'up', tone: 'quiet' }, 'Load earlier')}
-            {skipped > 0 &&
-              tap('newer', 'Newer', () => update($, back, n => Math.max(0, n - page)), { icon: 'down' })}
-            {skipped > 0 &&
-              tap('latest', 'Latest', () => update($, back, () => 0), { icon: 'down', tone: 'active' })}
-          </Box>
-        )}
-
         {/* As tall as the room it was fitted to, its messages at the foot, so
             the message box stays at the bottom of the panel. */}
         <Box
           flexDirection="column"
           marginTop={1}
-          minHeight={budget}
           justifyContent="flex-end"
-          {...(Svg === undefined ? {} : { flexGrow: 1, flexShrink: 1, overflow: 'hidden' as const })}
+          {...(Svg === undefined
+            ? { minHeight: budget }
+            : { flexGrow: 1, flexShrink: 1, overflow: 'hidden' as const })}
         >
           {fit.length === 0 && (
             <Text dimColor italic>
@@ -3438,19 +4234,44 @@ export const register: Register = (on, options) => {
         {/* Who is writing: dots that bounce where the surface animates SVG,
             words elsewhere. The row is kept when nobody is, so the message
             bar does not jump. */}
-        {Svg === undefined || typingLine === '' ? (
-          <Text dimColor italic size="footnote" wrap="truncate-end">
-            {typingLine === '' ? ' ' : typingLine}
-          </Text>
-        ) : (
-          <Svg
-            source={typingDots(typingLine.replace('...', '')).svg}
-            alt={typingLine}
-            width={typingDots(typingLine.replace('...', '')).width}
-            height={24}
-            isInteractive
-          />
-        )}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Box flexGrow={1} flexShrink={1}>
+            {Svg === undefined || typingLine === '' ? (
+              <Text dimColor italic size="footnote" wrap="truncate-end">
+                {typingLine === '' ? ' ' : typingLine}
+              </Text>
+            ) : (
+              <Svg
+                source={typingDots(typingLine.replace('...', '')).svg}
+                alt={typingLine}
+                width={typingDots(typingLine.replace('...', '')).width}
+                height={24}
+                isInteractive
+              />
+            )}
+          </Box>
+          {/* Earlier and later messages: an arrow each, shown only when
+              there is somewhere to go. The up arrow fetches what the panel
+              does not hold yet. */}
+          <Box flexDirection="row" columnGap={1}>
+            {(hasOlder || canLoadEarlier) &&
+              tap(
+                'older',
+                'Older messages',
+                () => (hasOlder ? update($, back, n => n + page) : loadEarlier($, seat)),
+                { icon: 'up' },
+                Svg === undefined ? 'Older' : '',
+              )}
+            {skipped > 0 &&
+              tap(
+                'newer',
+                'Newer messages',
+                () => update($, back, n => Math.max(0, n - page)),
+                { icon: 'down', tone: 'accent' },
+                Svg === undefined ? 'Newer' : '',
+              )}
+          </Box>
+        </Box>
 
         {answering > 0 && (
           <Box flexDirection="row" alignItems="center" columnGap={1}>
@@ -3476,30 +4297,39 @@ export const register: Register = (on, options) => {
             <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
               {EMOJI.map((emoji, i) => tap(`emoji:${i}`, emoji, () => insert($, seat, emoji)))}
             </Box>
-            {/* Stickers are sent at once: each shows what it is. */}
-            <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-              {STICKER_NAMES.map(name => {
-                const art = STICKERS[name]
-                if (Svg === undefined || art === undefined) {
-                  return tap(`sticker:${name}`, name, () => say($, seat, `:${name}:`))
-                }
-                const drawn = tile(art.svg, art.alt)
+          </Box>
+        )}
 
-                return (
-                  <Button
-                    key={`sticker:${name}`}
-                    plain
-                    label={`Send sticker: ${art.alt}`}
-                    onPress={() => say($, seat, `:${name}:`)}
-                  >
-                    <Svg source={drawn.svg} alt={art.alt} width={drawn.width} height={drawn.height} />
-                  </Button>
-                )
-              })}
-            </Box>
+        {isGifing && (
+          <Box flexDirection="column" marginTop="sm">
+            <Input
+              key="gif-q"
+              placeholder="Search GIFs, then press one to send it"
+              submitLabel="search"
+              value={seat.gifQuery}
+              onSubmit={value => findGifs($, seat, value)}
+            />
             <Text dimColor size="footnote">
-              Tip: type :meme: top line | bottom line for a caption card
+              {seat.gifState !== ''
+                ? (GIF_SAYS[seat.gifState] ?? '')
+                : seat.gifQuery === ''
+                  ? `Popular now ${SEP} Powered by GIPHY`
+                  : 'Powered by GIPHY'}
             </Text>
+            {/* Room between the tiles, across and down, and around the grid. */}
+            <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={1} marginTop="sm" marginBottom="sm">
+              {Svg !== undefined &&
+                gifTiles.map(one => (
+                  <Button
+                    key={`gif:${one.id}`}
+                    plain
+                    label="Send this GIF"
+                    onPress={() => say($, seat, `:gif-${one.id}:`)}
+                  >
+                    <Svg source={one.drawn.svg} alt="A GIF" width={one.drawn.width} height={one.drawn.height} />
+                  </Button>
+                ))}
+            </Box>
           </Box>
         )}
 
@@ -3527,12 +4357,23 @@ export const register: Register = (on, options) => {
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" marginTop="sm">
               <Box flexDirection="row" alignItems="center" columnGap={1}>
                 {tap(
-                  'stickers',
-                  isPicking ? 'Hide stickers' : 'Stickers and emoji',
-                  () => update($, picking, shown => !shown),
+                  'emoji',
+                  isPicking ? 'Hide emoji' : 'Emoji',
+                  async () => {
+                    await update($, gifing, () => false)
+                    await update($, picking, shown => !shown)
+                  },
                   { icon: 'smile', tone: isPicking ? 'active' : 'plain' },
-                  'Stickers',
+                  'Emoji',
                 )}
+                {Svg !== undefined &&
+                  tap(
+                    'gifs',
+                    isGifing ? 'Hide GIFs' : 'Search GIFs',
+                    () => toggleGifs($, seat),
+                    { tone: isGifing ? 'active' : 'plain' },
+                    'GIF',
+                  )}
                 {view.length > 0 &&
                   tap(
                     'clear',

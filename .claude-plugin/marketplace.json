@@ -1,5 +1,6 @@
 {
   "name": "chat",
+  "description": "Chat with other developers from a panel beside Claude Code.",
   "owner": {
     "name": "devgmstudios"
   },

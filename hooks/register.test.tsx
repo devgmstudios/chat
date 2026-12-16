@@ -39,7 +39,12 @@ const said = (id: number, text: string, more: object = {}) => ({
 
 // A lobby that answers the first poll with `backlog` and each later one with
 // whatever the test queued, and keeps the rooms made or joined.
-const lobby = (on: On, backlog: unknown[], posted: Sent[], queue: unknown[][]) => {
+// What the plugin is called in the folder under test.
+const NAME: string = PANE.plugin
+
+const GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
+
+const lobby = (on: On, backlog: unknown[], posted: Sent[], queue: unknown[][], more: object = {}) => {
   const rooms: Room[] = []
   on('command.register', () => ({ value: { command: 'vibechat' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -64,6 +69,14 @@ const lobby = (on: On, backlog: unknown[], posted: Sent[], queue: unknown[][]) =
 
       return answer({ room, messages: [said(40, 'said before you came', { room: room.code })] })
     }
+    if (path === '/gifs') return answer({ gifs: [{ id: 'abcd1234', w: 100, h: 80, data: GIF }] })
+    if (path === '/gif') {
+      return answer({
+        gifs: Object.fromEntries((body.ids as string[]).map(id => [id, { w: 100, h: 80, data: GIF }])),
+      })
+    }
+    if (path === '/mod') return answer({ ok: true, staff: { owner: 'me', mods: body.off === true ? [] : [body.id] } })
+    if (path === '/ban') return answer({ ok: true, bans: body.off === true ? [] : [{ id: body.id, name: 'ada' }] })
     if (path !== '/poll') return answer({ ok: true })
     const messages = body.since === 0 ? backlog : (queue.shift() ?? [])
     const last = messages.at(-1) as { id: number } | undefined
@@ -75,6 +88,7 @@ const lobby = (on: On, backlog: unknown[], posted: Sent[], queue: unknown[][]) =
       rooms,
       stats: { today: 7, visitors: 3 },
       messages,
+      ...more,
     })
   })
 }
@@ -109,9 +123,9 @@ test('asks a name, joins the lobby by itself, shows messages and sends one', asy
   expect(await ui.find({ type: 'Text', text: /ada joined/ })).toBeUndefined()
 
   // Someone new is told how the panel works first, until they put that away.
-  expect(await ui.find({ type: 'Text', text: /Press a message to react/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Share what you are vibe coding today/ })).toBeDefined()
   await ui.press({ key: 'tips-close' })
-  expect(await ui.find({ type: 'Text', text: /Press a message to react/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Share what you are vibe coding today/ })).toBeUndefined()
 
   // The lobby always has something to answer, until it is put away.
   expect(await ui.find({ type: 'Text', text: /Today's question/ })).toBeDefined()
@@ -352,10 +366,10 @@ test('the look: SVG where the surface draws it, words elsewhere', async ($, on) 
   expect(await desktop.find({ type: 'Svg' })).toBeDefined()
   expect(await desktop.find({ type: 'Text', text: /a plain message/ })).toBeUndefined()
 
-  // The picker sends a sticker to the conversation on show.
-  await desktop.press({ key: 'stickers' })
-  await desktop.press({ key: 'sticker:party' })
-  expect(posted.at(-1)).toMatchObject({ path: '/send', body: { text: ':party:' } })
+  // The smiley opens emoji for the message being typed; the panel offers no stickers.
+  expect(await desktop.find({ key: 'stickers' })).toBeUndefined()
+  await desktop.press({ key: 'emoji' })
+  expect(await desktop.find({ key: 'emoji:0' })).toBeDefined()
   expect(await desktop.find({ key: 'sticker:party' })).toBeUndefined()
   await desktop.unmount()
 
@@ -601,13 +615,14 @@ test('version 2: polls, actions, invites, voice, muting and earlier messages', a
   await ui.press({ key: 'room:lobby' })
 
   // Who is in the voice room shows by the link to it.
-  expect(await ui.find({ type: 'Text', text: /in voice now: ada/ })).toBeDefined()
+  expect(JSON.stringify(await ui.drawn())).toContain('In voice now: ada')
 
-  // Past what the panel holds, the page before it is fetched, once.
-  await ui.press({ key: 'earlier' })
+  // Past what the panel holds, the up arrow fetches the page before it, once.
+  expect(await ui.find({ key: 'newer' })).toBeUndefined()
+  await ui.press({ key: 'older' })
   expect(posted.at(-1)).toMatchObject({ path: '/history', body: { before: 11 } })
   expect(toasts.at(-1)).toMatch(/Loaded 1 earlier message/)
-  expect(await ui.find({ key: 'earlier' })).toBeUndefined()
+  expect(await ui.find({ key: 'older' })).toBeUndefined()
 
   // Muting someone, from their profile, takes what they say off the panel.
   // (The earlier message joined the same run, which is named by its first.)
@@ -853,5 +868,281 @@ test('settings: bad words hidden unless switched off, a sound with an alert, a p
   queue.push([said(4, 'anyone?')])
   await clock.advance(100)
   expect(played.length).toBe(2)
+  await ui.unmount()
+})
+
+test('version 2.2: a trash can on messages, moderators, GIFs, sound on Windows, a close on a private chat tab', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  const queue: unknown[][] = []
+  const ran: string[][] = []
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text))
+
+    return { value: undefined }
+  })
+  on('env.get', (_, e) => ({ value: e.name === 'OS' ? 'Windows_NT' : undefined }))
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+
+    return { value: { exitCode: 0, stdout: '', stderr: '' } as never }
+  })
+  // This person runs the lobby.
+  lobby(
+    on,
+    [said(1, 'hello there'), said(2, 'my own words', { isMine: true, from: 'me', name: 'grace' })],
+    posted,
+    queue,
+    { staff: { owner: 'me', mods: [] } },
+  )
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  // The trash can beside a message opens its Delete. Whoever runs the lobby
+  // has one on what anyone said there.
+  expect(await ui.find({ key: 'delete' })).toBeUndefined()
+  await ui.press({ key: 'bin:2' })
+  await ui.press({ key: 'delete' })
+  expect(posted.at(-1)).toMatchObject({ path: '/delete', body: { id: 2 } })
+  expect(await ui.find({ key: 'bin:1' })).toBeDefined()
+  expect(JSON.stringify(await ui.find({ key: 'name:2' }))).toContain('OWNER')
+
+  // The owner makes someone a moderator from their profile.
+  await ui.press({ key: 'who:1' })
+  await ui.press({ key: 'who-mod' })
+  expect(posted.at(-1)).toMatchObject({ path: '/mod', body: { id: 'a1', off: false } })
+  expect(toasts.at(-1)).toMatch(/moderator now/)
+  expect(await ui.find({ type: 'Text', text: /Moderator: can delete/ })).toBeDefined()
+
+  // A ban asks first, then shuts them out; Settings lists who is out and lets them back in.
+  expect(await ui.find({ key: 'who-ban-yes' })).toBeUndefined()
+  await ui.press({ key: 'who-ban' })
+  expect(await ui.find({ type: 'Text', text: /cannot come back/ })).toBeDefined()
+  await ui.press({ key: 'who-ban-yes' })
+  expect(posted.at(-1)).toMatchObject({ path: '/ban', body: { id: 'a1', off: false } })
+  expect(toasts.at(-1)).toMatch(/out of the lobby/)
+  await ui.press({ key: 'room:~settings' })
+  expect(await ui.find({ type: 'Text', text: /Banned from the lobby/ })).toBeDefined()
+  await ui.press({ key: 'unban:a1' })
+  expect(posted.at(-1)).toMatchObject({ path: '/ban', body: { id: 'a1', off: true } })
+  expect(await ui.find({ key: 'unban:a1' })).toBeUndefined()
+  await ui.press({ key: 'back' })
+
+  // The GIF picker opens on what is popular, searches, and sends the one pressed.
+  await ui.press({ key: 'gifs' })
+  expect(posted.at(-1)).toMatchObject({ path: '/gifs', body: { q: '' } })
+  expect(JSON.stringify(await ui.find({ key: 'gif:abcd1234' }))).toContain('data:image/gif')
+  expect(await ui.find({ type: 'Text', text: /Powered by GIPHY/ })).toBeDefined()
+  await ui.input({ key: 'gif-q', text: 'cats' })
+  expect(posted.at(-1)).toMatchObject({ path: '/gifs', body: { q: 'cats' } })
+  await ui.press({ key: 'gif:abcd1234' })
+  expect(posted.at(-1)).toMatchObject({ path: '/send', body: { text: ':gif-abcd1234:' } })
+  expect(await ui.find({ key: 'gif-q' })).toBeUndefined()
+
+  // A GIF someone sent is fetched by its id and drawn; the alert names it,
+  // and on Windows its sound goes through Windows' own player.
+  queue.push([said(5, ':gif-wxyz9876:')])
+  await clock.advance(100)
+  expect(posted.some(one => one.path === '/gif' && JSON.stringify(one.body.ids) === '["wxyz9876"]')).toBe(true)
+  expect(JSON.stringify(await ui.drawn())).toContain('A GIF from ada')
+  expect(toasts.at(-1)).toBe('ada: sent a GIF')
+  expect(ran.some(argv => argv[0] === 'powershell.exe' && argv.join(' ').includes('message.wav'))).toBe(true)
+
+  // A private chat closes from the x on its own tab, unread or not.
+  queue.push([said(6, 'psst', { to: 'me', toName: 'grace' })])
+  await clock.advance(100)
+  expect(await ui.find({ key: 'room:a1' })).toBeDefined()
+  expect(ran.some(argv => argv.join(' ').includes('dm.wav'))).toBe(true)
+  await ui.press({ key: 'shut:a1' })
+  expect(await ui.find({ key: 'room:a1' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('typed faces and :names: are sent as emoji; links and code are left alone', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  on('ui.toast', () => ({ value: undefined }))
+  lobby(on, [said(1, 'hello')], posted, [])
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.input({ key: 'say-0', text: 'nice :) :fire: <3 see http://x.dev/a `:)` ok:)' })
+  expect(posted.at(-1)).toMatchObject({
+    path: '/send',
+    body: { text: 'nice \u{1F642} \u{1F525} \u{2764}\u{FE0F} see http://x.dev/a `:)` ok:)' },
+  })
+  await ui.unmount()
+})
+
+test('a room chooses how long its messages are kept; nothing older than that is shown', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  on('ui.toast', () => ({ value: undefined }))
+  // One message from long ago, one from now.
+  lobby(on, [said(1, 'from last year', { ts: 1 }), said(2, 'from today', { ts: Date.now() })], posted, [])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /from today/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /from last year/ })).toBeUndefined()
+
+  // In a room, the list of who is in it carries the choice.
+  await ui.press({ key: 'room:~rooms' })
+  await ui.input({ key: 'room-new', text: 'team' })
+  await ui.press({ key: 'members' })
+  await ui.press({ key: 'keep:7' })
+  expect(posted.at(-1)).toMatchObject({ path: '/room/keep', body: { code: 'ABCD2345', days: 7 } })
+  await ui.unmount()
+})
+
+test('links in messages are hidden behind dots until the person switches them on', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  const toasts: string[] = []
+  const queue: unknown[][] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text))
+
+    return { value: undefined }
+  })
+  lobby(on, [said(1, 'see https://evil.example.com/login?x=1 and also sketchy.io/free now')], posted, queue)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  // Hidden from the start: no address, but what is left still reads as a link.
+  const hidden = JSON.stringify(await ui.drawn())
+  expect(hidden).not.toContain('evil')
+  expect(hidden).not.toContain('sketchy')
+  expect(hidden).toMatch(/https:\/\/\u2022+\.com/)
+  expect(hidden).toMatch(/\u2022+\.io now/)
+  expect(await ui.find({ type: 'Link' })).toBeUndefined()
+
+  // An alert hides it too.
+  queue.push([said(2, 'go to www.spam.net')])
+  await clock.advance(100)
+  expect(toasts.at(-1)).not.toContain('spam')
+  expect(toasts.at(-1)).toContain('www.')
+
+  // Settings shows them, and then a link can be pressed.
+  await ui.press({ key: 'room:~settings' })
+  await ui.press({ key: 'set-links' })
+  await ui.press({ key: 'back' })
+  expect(JSON.stringify(await ui.drawn())).toContain('https://evil.example.com/login?x=1')
+  expect(await ui.find({ type: 'Link' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a panel that is behind says an update is out, with how to get it, until put away', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text))
+
+    return { value: undefined }
+  })
+  // Claude Code's own plugin commands, as they answer.
+  const ran: string[][] = []
+  const commands: string[] = []
+  on('env.get', (_, e) => ({ value: e.name === 'CLAUDE_CODE_EXECPATH' ? '/opt/claude' : undefined }))
+  on('command.run', { command: 'reload-plugins' }, (_, e) => {
+    commands.push(e.command)
+
+    return { text: '' }
+  })
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    const stdout = e.argv.includes('list')
+      ? JSON.stringify([{ id: 'other@shop', scope: 'user' }, { id: `${NAME}@shop`, scope: 'user' }])
+      : e.argv.includes('marketplace')
+        ? '{"outcome":"ok"}'
+        : '{"outcome":"ok","updateOutcome":"updated","newVersion":"2.6.0"}'
+
+    return { value: { exitCode: 0, stdout, stderr: '' } as never }
+  })
+  // This copy is 2.0.0; the lobby says 2.6.0 is out.
+  on('fs.read', () => ({ value: '{"name":"chat","version":"2.0.0"}' as never }))
+  lobby(on, [said(1, 'hello')], posted, [], { latest: '2.6.0' })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Update available: version 2\.6\.0 \(you have 2\.0\.0\)/ })).toBeDefined()
+
+  // The steps open on request, and say how to get updates by themselves.
+  expect(await ui.find({ type: 'Text', text: /turn on\s+auto-update/ })).toBeUndefined()
+  await ui.press({ key: 'update-how' })
+  expect(await ui.find({ type: 'Text', text: /turn on\s+auto-update/ })).toBeDefined()
+  await ui.press({ key: 'update-copy' })
+  expect(toasts.at(-1)).toMatch(/Copied/)
+
+  // Update now refreshes the marketplace, then updates this plugin, then
+  // has the session load it.
+  await ui.press({ key: 'update-now' })
+  expect(ran.map(argv => argv.slice(1).join(' '))).toEqual([
+    'plugin list --json',
+    'plugin marketplace update shop --json',
+    `plugin update ${NAME}@shop --scope user --json`,
+  ])
+  expect(ran.every(argv => argv[0] === '/opt/claude')).toBe(true)
+  expect(toasts.at(-1)).toMatch(/Updated to version 2\.6\.0/)
+  await clock.advance(2_000)
+  expect(commands).toEqual(['reload-plugins'])
+
+  // Put away, it stays away for this version.
+  await ui.press({ key: 'update-later' })
+  expect(await ui.find({ type: 'Text', text: /Update available/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a panel that is up to date says nothing of updates', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  on('ui.toast', () => ({ value: undefined }))
+  on('fs.read', () => ({ value: '{"name":"chat","version":"2.6.0"}' as never }))
+  lobby(on, [said(1, 'hello')], [], [], { latest: '2.6.0' })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /hello/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Update available/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('private messages can be turned off: the lobby is told, and nobody is offered one with someone who did', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { name: 'grace', tips: true })
+  const posted: Sent[] = []
+  on('ui.toast', () => ({ value: undefined }))
+  // ada has hers off.
+  lobby(on, [said(1, 'hello')], posted, [], {
+    people: [{ ...ADA, noDm: true }, { id: 'me', name: 'grace' }],
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(100)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'room:~people' })
+  expect(await ui.find({ key: 'see:a1' })).toBeDefined()
+  expect(await ui.find({ key: 'dm:a1' })).toBeUndefined()
+  expect(await ui.find({ key: 'wave:a1' })).toBeUndefined()
+
+  // Turning one's own off tells the lobby.
+  await ui.press({ key: 'room:~settings' })
+  await ui.press({ key: 'set-dms' })
+  expect(posted.at(-1)).toMatchObject({ path: '/dms', body: { on: false } })
   await ui.unmount()
 })

@@ -3,6 +3,14 @@
   "name": "vibechat-lobby",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
+  // The public id of whoever runs this lobby: they appoint its moderators.
+  // (GIF search needs a secret too: wrangler secret put GIPHY_KEY)
+  // REPO is the plugin's GitHub repository: the lobby reads the newest version
+  // from it and tells panels that are behind.
+  "vars": { "OWNER": "81f58fee35310619", "REPO": "devgmstudios/claude-chat-plugin" },
+  // Cloudflare's own rate limiter: requests from one network (an IPv4
+  // address or an IPv6 /64) in a minute, counted before the lobby is asked.
+  "ratelimits": [{ "name": "BY_IP", "namespace_id": "1001", "simple": { "limit": 600, "period": 60 } }],
   "durable_objects": {
     "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }]
   },

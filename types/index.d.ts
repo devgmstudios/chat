@@ -33,6 +33,8 @@ export type Person = {
   tz?: number
   /** Which picture they have: when it was set; absent for none. */
   av?: number
+  /** True when they turned private messages off. */
+  noDm?: boolean
 }
 
 export type Typist = { id: string; name: string; isPrivate: boolean; room?: string }
@@ -43,6 +45,8 @@ export type RoomInfo = {
   title: string
   members: number
   here: number
+  /** How many days the room keeps its messages. */
+  keep?: number
   /** What the room is about. */
   topic?: string
   /** The message pinned to its top. */
@@ -59,6 +63,9 @@ export type VoiceRoom = {
   people?: { name: string; isMuted: boolean; isSpeaking: boolean }[]
 }
 
+/** Who runs the lobby (`owner`) and who moderates it (`mods`), by public id. */
+export type Staff = { owner: string; mods: string[] }
+
 /** How lively the lobby has been over the last day. */
 export type LobbyStats = { today: number; visitors: number }
 
@@ -66,8 +73,8 @@ export type ChatStatus = 'connecting' | 'online' | 'offline'
 
 export type ChatAlerts = 'all' | 'mentions' | 'off'
 
-/** What a person switched on or off: a sound with an alert, bad words hidden, alerts held while Claude works. */
-export type ChatPrefs = { sound: boolean; filter: boolean; quiet: boolean }
+/** What a person switched on or off: a sound with an alert, bad words hidden, alerts held while Claude works, links shown, private messages taken. */
+export type ChatPrefs = { sound: boolean; filter: boolean; quiet: boolean; links: boolean; dms: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -91,6 +98,15 @@ declare module 'claude-code' {
       editing: Shaped<number>
       prefs: Shaped<ChatPrefs>
       faces: Shaped<number>
+      gifs: Shaped<number>
+      gifing: Shaped<boolean>
+      staff: Shaped<Staff>
+      banned: Shaped<{ id: string; name: string }[]>
+      banAsk: Shaped<string>
+      latest: Shaped<string>
+      updateSkip: Shaped<string>
+      updateHelp: Shaped<boolean>
+      updating: Shaped<boolean>
       voices: Shaped<VoiceRoom[]>
       call: Shaped<{ room: string; isMuted: boolean }>
       calling: Shaped<string>
